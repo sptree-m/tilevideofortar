@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import csv
 import io
+import math
 import os
 from pathlib import Path
 import shutil
@@ -47,7 +48,7 @@ class VideoIntegrationTests(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, "-m", "tarvideo", "--input", str(self.inputs),
              "--image-dir", "camera/front", "--output", str(self.outputs),
-             *resource_options, *options],
+             "--autotune", "off", *resource_options, *options],
             cwd=PROJECT, env=environment, capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(result.returncode, expected, result.stdout + "\n" + result.stderr)
@@ -176,7 +177,8 @@ class VideoIntegrationTests(unittest.TestCase):
 
     def test_variable_duration_ended_state_and_seek_times_survive_twenty_frame_splits(self) -> None:
         self.mixed_duration_fixture()
-        self.run_cli("--encoder", "h264", "--max-minutes", "0.0112", expected=2)
+        self.run_cli("--encoder", "h264", "--max-minutes", "0.0112",
+                     "--chunk-seconds", "0.2", expected=2)
         videos = sorted(self.outputs.glob("overview_*.mp4"))
         self.assertEqual(len(videos), 3)
         for video, count in zip(videos, (20, 20, 5)):
@@ -376,6 +378,53 @@ class VideoIntegrationTests(unittest.TestCase):
             self.assertEqual(Path(strategy["temp_dir"]), cache)
         self.assertEqual(list(cache.iterdir()), [], "finished page caches must be released")
         self.assert_video(self.outputs / "overview_0001.mp4", 2, "h264")
+
+    def test_forced_real_jpeg_tuning_records_trials_and_preserves_manual_choices(self) -> None:
+        write_archive(self.inputs / "tuning.tar", 30, image_size=(480, 328))
+        cache = self.root / "tuning-cache"
+        self.run_cli("--encoder", "h264", "--repeat", "1", "--autotune", "force",
+                     "--tune-seconds", "3", "--workers", "2", "--encoder-threads", "1",
+                     "--read-mode", "seek", "--chunk-seconds", "0.2", "--gpu-sessions", "1",
+                     "--buffer-mib", "8", "--cache-gib", "0.0625", "--memory-gib", "1",
+                     "--temp-dir", str(cache), automatic_resources=True)
+        strategy = json.loads((self.outputs / "strategy.json").read_text(encoding="utf-8"))
+        manifest = json.loads((self.outputs / "manifest.json").read_text(encoding="utf-8"))
+        report = strategy["startup_tuning"]
+        self.assertEqual(report["mode"], "force")
+        self.assertIn(report["status"], {"complete", "partial", "fallback"})
+        self.assertEqual(report["budget_seconds"], 3)
+        self.assertGreater(report["elapsed_seconds"], 0)
+        self.assertGreaterEqual(manifest["elapsed_seconds"], report["elapsed_seconds"])
+        self.assertEqual(report["input_cache_state"], "uncontrolled")
+        self.assertGreater(report["sample"]["images"], 0, "no actual input JPEG was sampled")
+        self.assertGreater(report["sample"]["payload_bytes"], 0)
+        self.assertTrue(report["trials"] or report["reason"], "bounded trial or fallback reason was omitted")
+        for trial in report["trials"]:
+            self.assertEqual(trial["workers"], 2)
+            self.assertEqual(trial["encoder_threads"], 1)
+            if trial["success"]:
+                self.assertGreater(trial["decode"]["images"], 0)
+                self.assertGreater(trial["encode"]["frames"], 0)
+                self.assertTrue(math.isfinite(trial["predicted_total_seconds"]))
+                self.assertGreater(trial["predicted_total_seconds"], 0)
+            else:
+                self.assertTrue(trial["error"], "failed trial needs a recorded reason")
+        selected = report["selected"]
+        self.assertEqual(selected["decode_workers"], 2)
+        self.assertEqual(selected["encoder_threads"], 1)
+        self.assertEqual(selected["read_mode"], "seek")
+        self.assertEqual(selected["chunk_frames"], 6)
+        self.assertEqual(manifest["encoder"]["encoder"], "h264")
+        self.assertEqual(manifest["encoder"]["quality"], 26)
+        self.assertEqual(manifest["totals"]["images"], 30)
+        self.assertEqual(manifest["totals"]["samples"], 3)
+        self.assertEqual(manifest["totals"]["valid_images"], 3)
+        self.assertIsInstance(manifest["runtime_tuning"], list)
+        video = self.outputs / "overview_0001.mp4"
+        self.assert_video(video, 3, "h264")
+        for actual, expected in zip(self.decoded_square_centers(video), (10 / 3, 40 / 3, 70 / 3)):
+            self.assertAlmostEqual(actual, expected, delta=2)
+        self.assertEqual(list(cache.iterdir()), [])
 
     def test_h264_split_within_page_and_refuse_overwrite(self) -> None:
         # Indices 0,10,20 => 3 output frames, split at floor(.0012*60*30)=2.

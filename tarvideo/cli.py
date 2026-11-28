@@ -21,10 +21,15 @@ from .encoder import EncoderConfig, select_encoders
 from .pipeline import run_pipeline
 from .render import CLIPS_PER_PAGE, Renderer
 from .resources import inspect_resources, make_strategy
+from .tuning import tune_startup
 
 
 def _auto_int(value):
     return None if value == "auto" else int(value)
+
+
+def _auto_float(value):
+    return None if value == "auto" else float(value)
 
 
 def parser() -> argparse.ArgumentParser:
@@ -52,6 +57,12 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--memory-gib", type=float, help="全体メモリ計画の予算GiB（省略: 利用可能メモリから計算）")
     p.add_argument("--buffer-mib", type=float, help="未完了JPEGペイロードの上限MiB（省略: 自動）")
     p.add_argument("--cache-gib", type=float, help="全ページの縮小RGBキャッシュ予算GiB（省略: 自動）")
+    p.add_argument("--autotune", choices=["auto", "force", "off"], default="auto", help="実データによる起動時資源探索（autoは短い入力で試験を縮小）")
+    p.add_argument("--tune-seconds", type=float, default=20, help="起動時探索の時間予算秒（実行可能性probeは別途、総時間には両方含む）")
+    p.add_argument("--gpu-sessions", type=_auto_int, default=None, help="GPU1枚あたりの同時エンコード数（autoまたは1〜2）")
+    p.add_argument("--chunk-seconds", type=_auto_float, default=None, help="動画チャンクの長さ秒（autoまたは正数）")
+    p.add_argument("--read-mode", choices=["auto", "seek", "sequential"], default="auto", help="HDDのヘッダー走査方式（autoは小範囲を実測）")
+    p.add_argument("--mux-buffer-gib", type=float, default=4, help="結合用チャンクと出力MP4作業コピーの合計一時容量上限GiB")
     p.add_argument("--temp-dir", type=Path, help="一時キャッシュの親フォルダ（高速なローカルSSD推奨）")
     p.add_argument("--font", type=Path, help="日本語対応フォントのパス（自動検出も可能）")
     p.add_argument("--font-size", type=int, default=14, help="4Kでの文字サイズ（8..24px）")
@@ -100,10 +111,16 @@ def validate(args: argparse.Namespace) -> None:
     if ((args.workers is not None and args.workers < 1)
             or (args.encoder_threads is not None and args.encoder_threads < 1)):
         raise ValueError("workersとencoder-threadsは1以上が必要です")
-    for name in ("memory_gib", "buffer_mib", "cache_gib"):
+    for name in ("memory_gib", "buffer_mib", "cache_gib", "chunk_seconds", "mux_buffer_gib"):
         value = getattr(args, name)
         if value is not None and (not math.isfinite(value) or value <= 0):
             raise ValueError(f"{name.replace('_', '-')}は有限の正数が必要です")
+    if not math.isfinite(args.tune_seconds) or args.tune_seconds < 0:
+        raise ValueError("tune-secondsは有限の0以上が必要です")
+    if args.autotune != 'off' and args.tune_seconds == 0:
+        raise ValueError("auto/forceではtune-secondsを正数にしてください（試験を省く場合は --autotune off）")
+    if args.gpu_sessions is not None and args.gpu_sessions not in (1, 2):
+        raise ValueError("gpu-sessionsはautoまたは1〜2が必要です")
     if not 8 <= args.font_size <= 24:
         raise ValueError("font-sizeは8..24pxが必要です")
     if not math.isfinite(args.max_member_mib) or args.max_member_mib <= 0 or args.max_pixels < 1:
@@ -179,7 +196,7 @@ def _plan(args, info, configs=None):
                          buffer_mib=args.buffer_mib, cache_gib=args.cache_gib)
 
 
-def run(args: argparse.Namespace, paths: list[Path]) -> int:
+def run(args: argparse.Namespace, paths: list[Path], started_at=None) -> int:
     output = args.output
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
@@ -200,7 +217,7 @@ def run(args: argparse.Namespace, paths: list[Path]) -> int:
     for handler in handlers:
         handler.setFormatter(logging.Formatter('%(asctime)s %(levelname)s %(message)s'))
         logger.addHandler(handler)
-    started = time.monotonic()
+    started = time.monotonic() if started_at is None else started_at
     manifest = {
         'schema_version': 4, 'status': 'running', 'created_at': datetime.now(timezone.utc).isoformat(),
         'input_root': str(args.input), 'image_dir': args.image_dir,
@@ -217,10 +234,12 @@ def run(args: argparse.Namespace, paths: list[Path]) -> int:
         logger.info('起動時にCPU/RAM/GPUを調査し、HDD reader 1担当の実行戦略を計画します')
         info = inspect_resources()
         preliminary = _plan(args, info)
+        capability_started = time.monotonic()
         configs = select_encoders(EncoderConfig(
             encoder=args.encoder, fps=args.output_fps, quality=args.quality, preset=args.preset,
             maxrate=args.maxrate, bufsize=args.bufsize, bitrate=args.bitrate,
             threads=preliminary.encoder_threads, ffmpeg=args.ffmpeg), output, info.gpu_indices)
+        capability_seconds = time.monotonic() - capability_started
         strategy = _plan(args, info, configs)
         configs = [replace(config, threads=strategy.encoder_threads) for config in configs]
         # Only conversion (never --dry-run) validates actual scratch creation.
@@ -233,9 +252,29 @@ def run(args: argparse.Namespace, paths: list[Path]) -> int:
                 raise
             strategy.temp_dir = Path(tempfile.gettempdir())
             strategy.notes.append('計画したRAM一時領域へ実際には書き込めないため、通常の一時領域へ戻しました。HDD上ではキャッシュI/Oに注意してください。')
+        tuned = tune_startup(paths, args, configs, strategy, info, logger)
+        strategy, configs = tuned.strategy, tuned.configs
+        strategy.chunk_frames = tuned.chunk_frames
+        strategy.read_mode = tuned.read_mode
+        strategy.max_decode_workers = tuned.max_decode_workers
+        strategy.dynamic_workers = args.autotune != 'off' and args.workers is None
+        strategy.mux_budget_bytes = int(args.mux_buffer_gib * 1024**3)
+        strategy.max_mux_pending = 2
+        tuned.report['capability_probe_seconds'] = capability_seconds
+        startup_elapsed = time.monotonic() - started
+        tuned.report['command_startup_seconds'] = startup_elapsed
+        for trial in tuned.report.get('trials', []):
+            if trial.get('success') and 'predicted_conversion_seconds' in trial:
+                trial['predicted_command_total_seconds'] = startup_elapsed + trial['predicted_conversion_seconds']
+        successful_predictions = [trial['predicted_command_total_seconds'] for trial in tuned.report.get('trials', [])
+                                  if trial.get('success') and 'predicted_command_total_seconds' in trial]
+        tuned.report['predicted_command_total_seconds'] = min(successful_predictions) if successful_predictions else None
         payload = strategy.to_dict()
         payload.update(status='verified', selected_encoders=[asdict(c) for c in configs],
-                       input_readers=1, read_order='forward-physical-offset',
+                       input_readers=1, read_order='forward-physical-offset', read_mode=tuned.read_mode,
+                       chunk_frames=tuned.chunk_frames, max_decode_workers=tuned.max_decode_workers,
+                       dynamic_workers=strategy.dynamic_workers, mux_budget_bytes=strategy.mux_budget_bytes,
+                       startup_tuning=tuned.report,
                        input_storage='hdd-assumed', jpeg_pixels_hint=8_000_000,
                        encoded_chunk_dir=str(output / '.chunks'))
         manifest['strategy'] = payload
@@ -244,9 +283,10 @@ def run(args: argparse.Namespace, paths: list[Path]) -> int:
         temporary = output / 'strategy.json.tmp'
         temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         temporary.replace(output / 'strategy.json')
-        logger.info('実効CPU=%d JPEG decode=%d、encode担当=%d、encoder threads=%d、先読み=1ページ、JPEG buffer=%.0fMiB、RGB cache総額=%.2fGiB、temp=%s',
+        logger.info('実効CPU=%d JPEG decode=%d、encode担当=%d、encoder threads=%d、JPEG buffer=%.0fMiB、RGB cache総額=%.2fGiB、temp=%s',
                     info.cpus, strategy.decode_workers, len(configs), strategy.encoder_threads,
                     strategy.pending_bytes / 1024**2, strategy.cache_budget_bytes / 1024**3, strategy.temp_dir)
+        logger.info('実測戦略: chunk=%dフレーム read=%s startup=%s', tuned.chunk_frames, tuned.read_mode, tuned.report.get('status'))
         for note in strategy.notes:
             logger.info('戦略: %s', note)
         logger.info('tar数=%d、4K 8×6（カウンタ1枠+画像47枠）、%dfps、速度倍率=%.3g倍、分割上限=%dフレーム',
@@ -289,6 +329,11 @@ def run(args: argparse.Namespace, paths: list[Path]) -> int:
         manifest['end_to_end_fps'] = frames / max(manifest['elapsed_seconds'], 0.001)
         manifest['exit_code'] = exit_code
         try:
+            if manifest.get('strategy') is not None:
+                manifest['strategy']['runtime_tuning'] = manifest.get('runtime_tuning', [])
+                strategy_tmp = output / 'strategy.json.tmp'
+                strategy_tmp.write_text(json.dumps(manifest['strategy'], ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+                strategy_tmp.replace(output / 'strategy.json')
             _save_manifest(output, manifest)
             _save_csv(output, manifest)
             logger.info('終了 status=%s、経過%.2f秒、平均%.2f出力fps', manifest['status'],
@@ -302,6 +347,7 @@ def run(args: argparse.Namespace, paths: list[Path]) -> int:
 
 
 def main(argv=None) -> int:
+    command_started = time.monotonic()
     p = parser()
     args = p.parse_args(argv)
     try:
@@ -315,12 +361,12 @@ def main(argv=None) -> int:
                               "settings": vars(args),
                               "speed_multiplier": args.output_fps / args.sample_fps / args.repeat,
                               "strategy": dict(plan.to_dict(), status="estimated"),
-                              "encoder_validation": "not_run"},
+                              "encoder_validation": "not_run", "startup_tuning": {"status": "not_run", "mode": args.autotune}},
                              ensure_ascii=False, indent=2, default=_jsonable))
             return 0
         if not paths:
             raise ValueError("指定深度に対応するtarファイルがありません")
-        return run(args, paths)
+        return run(args, paths, started_at=command_started)
     except (ValueError, OSError, RuntimeError) as exc:
         print(f"エラー: {exc}", file=sys.stderr)
         return 1

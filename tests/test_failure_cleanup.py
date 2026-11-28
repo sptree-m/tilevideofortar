@@ -9,6 +9,8 @@ import json
 import logging
 from pathlib import Path
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -36,6 +38,7 @@ class FailureCleanupTests(unittest.TestCase):
             "--encoder-threads", "1",
             "--temp-dir", str(self.cache), "--max-minutes", "0.0012",
             "--repeat", "1",
+            "--autotune", "off",
         ])
         cli.validate(args)
         return args
@@ -54,13 +57,14 @@ class FailureCleanupTests(unittest.TestCase):
         return clips
 
     @staticmethod
-    def concatenate(config, fragments, partial_path, log_path):
+    def concatenate(config, fragments, partial_path, log_path, **kwargs):
         if not fragments or not all(Path(fragment).is_file() for fragment in fragments):
             raise AssertionError("only completed, existing fragments can be concatenated")
         partial_path.write_bytes(b"mock concatenated playable MP4")
 
     def run_with_failing_encoder(self, failure: BaseException, *, abort_failure=False):
         instances = []
+        completed_part = self.output / "overview_0001.mp4"
 
         class TestEncoder:
             def __init__(self, config, partial_path, log_path):
@@ -75,6 +79,11 @@ class FailureCleanupTests(unittest.TestCase):
                 # Complete part one, then fail after one submitted frame in
                 # part two. A playable part must survive the later failure.
                 if self.index == 1 and self.frames == 1:
+                    deadline = time.monotonic() + 3
+                    while not completed_part.is_file():
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError("first part never completed its asynchronous mux")
+                        threading.Event().wait(0.01)
                     raise failure
                 self.frames += 1
 
