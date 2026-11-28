@@ -1,0 +1,17 @@
+Command: /usr/bin/ffmpeg -hide_banner -nostdin -nostats -loglevel info -n -f lavfi -i color=c=black:s=3840x2160:r=30,format=rgb24 -frames:v 2 -vf scale=in_range=pc:out_range=tv:out_color_matrix=bt709,format=yuv420p,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709 -filter_threads 1 -threads 1 -an -sn -dn -pix_fmt yuv420p -color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv -g 60 -maxrate 6M -bufsize 12M -c:v av1_nvenc -gpu 0 -preset p4 -tune hq -rc vbr -cq 34 -b:v 4M -profile:v 0 -video_track_timescale 30000 -movflags +faststart -f mp4 /tmp/tarvideo-8mp-pipeline-output/.probe_av1_nvenc_gpu0.mp4
+Input #0, lavfi, from 'color=c=black:s=3840x2160:r=30,format=rgb24':
+  Duration: N/A, start: 0.000000, bitrate: N/A
+  Stream #0:0: Video: wrapped_avframe, rgb24, 3840x2160 [SAR 1:1 DAR 16:9], 30 fps, 30 tbr, 30 tbn
+Stream mapping:
+  Stream #0:0 -> #0:0 (wrapped_avframe (native) -> av1 (av1_nvenc))
+[av1_nvenc @ 0x55d9804ee2c0] Cannot load libcuda.so.1
+[vost#0:0/av1_nvenc @ 0x55d9804f1180] Error while opening encoder - maybe incorrect parameters such as bit_rate, rate, width or height.
+[vf#0:0 @ 0x55d98050c540] Error sending frames to consumers: Operation not permitted
+[vf#0:0 @ 0x55d98050c540] Task finished with error code: -1 (Operation not permitted)
+[vf#0:0 @ 0x55d98050c540] Terminating thread with return code -1 (Operation not permitted)
+[vost#0:0/av1_nvenc @ 0x55d9804f1180] Could not open encoder before EOF
+[vost#0:0/av1_nvenc @ 0x55d9804f1180] Task finished with error code: -22 (Invalid argument)
+[vost#0:0/av1_nvenc @ 0x55d9804f1180] Terminating thread with return code -22 (Invalid argument)
+[out#0/mp4 @ 0x55d9804f08c0] Nothing was written into output file, because at least one of its streams received no packets.
+frame=    0 fps=0.0 q=0.0 Lsize=       0KiB time=N/A bitrate=N/A speed=N/A    
+Conversion failed!

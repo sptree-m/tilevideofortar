@@ -1,0 +1,55 @@
+{
+  "decode_workers": 2,
+  "encoder_threads": 1,
+  "encoder_workers": 1,
+  "pending_bytes": 536870912,
+  "cache_budget_bytes": 5765305139,
+  "cache_per_page_bytes": 2882652569,
+  "temp_dir": "/tmp/tarvideo-8mp-pipeline-cache",
+  "max_cached_pages": 2,
+  "notes": [
+    "cgroup CPU quota=4 CPUを適用しました（実効CPU数=4）。",
+    "空きRAMをcgroupメモリ残量でも制限しました。",
+    "GPU情報を取得できません。CPUエンコード候補を使用します: [Errno 2] No such file or directory: 'nvidia-smi'",
+    "メモリ配分は概算です。64MiB/decoder、encoder領域、RGBキャッシュ、待機JPEGを同じRAM予算内で計上しています。",
+    "完成チャンクは出力先/.chunksへ保存します。結合前の動画と最終MP4のため出力ディスクの空きが必要です。",
+    "明示されたtemp-dirを優先しました。計画段階ではディレクトリを作成しません。",
+    "指定一時領域の媒体は未判別です。HDD上なら入力とRGBキャッシュI/Oが競合し得ます。"
+  ],
+  "resources": {
+    "cpus": 4,
+    "available_memory_bytes": 14413262848,
+    "gpu_indices": [],
+    "gpu_names": [],
+    "notes": [
+      "cgroup CPU quota=4 CPUを適用しました（実効CPU数=4）。",
+      "空きRAMをcgroupメモリ残量でも制限しました。",
+      "GPU情報を取得できません。CPUエンコード候補を使用します: [Errno 2] No such file or directory: 'nvidia-smi'"
+    ],
+    "memory_budget_bytes": 14413262848,
+    "encoder_reserve_bytes": 268435456,
+    "process_reserve_bytes": 67108864,
+    "decode_worker_bytes": 67108864,
+    "cpu_encoder": true
+  },
+  "status": "verified",
+  "selected_encoders": [
+    {
+      "encoder": "svt-av1",
+      "fps": 30,
+      "quality": 34,
+      "preset": "10",
+      "maxrate": "6M",
+      "bufsize": "12M",
+      "bitrate": "4M",
+      "threads": 1,
+      "ffmpeg": "/usr/bin/ffmpeg",
+      "gpu": 0
+    }
+  ],
+  "input_readers": 1,
+  "read_order": "forward-physical-offset",
+  "input_storage": "hdd-assumed",
+  "jpeg_pixels_hint": 8000000,
+  "encoded_chunk_dir": "/tmp/tarvideo-8mp-pipeline-output/.chunks"
+}

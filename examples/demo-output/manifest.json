@@ -1,0 +1,1482 @@
+{
+  "schema_version": 3,
+  "status": "complete",
+  "created_at": "2026-11-28T06:53:04.521798+00:00",
+  "input_root": "/tmp/tarvideo-8mp-input",
+  "image_dir": "camera/front",
+  "settings": {
+    "input": "/tmp/tarvideo-8mp-input",
+    "image_dir": "camera/front",
+    "output": "/tmp/tarvideo-8mp-pipeline-output",
+    "depth": 4,
+    "source_fps": 10,
+    "sample_fps": 1,
+    "output_fps": 30,
+    "repeat": 15,
+    "max_minutes": 20,
+    "encoder": "auto",
+    "quality": null,
+    "preset": null,
+    "maxrate": "6M",
+    "bufsize": "12M",
+    "bitrate": "4M",
+    "workers": null,
+    "encoder_threads": null,
+    "memory_gib": null,
+    "buffer_mib": null,
+    "cache_gib": null,
+    "temp_dir": "/tmp/tarvideo-8mp-pipeline-cache",
+    "font": null,
+    "font_size": 14,
+    "max_member_mib": 256,
+    "max_pixels": 100000000,
+    "limit": null,
+    "ffmpeg": "ffmpeg",
+    "dry_run": false,
+    "max_frames": 36000
+  },
+  "frame_ranges": "end-exclusive",
+  "encoder": {
+    "encoder": "svt-av1",
+    "fps": 30,
+    "quality": 34,
+    "preset": "10",
+    "maxrate": "6M",
+    "bufsize": "12M",
+    "bitrate": "4M",
+    "threads": 1,
+    "ffmpeg": "/usr/bin/ffmpeg",
+    "gpu": 0
+  },
+  "encoders": [
+    {
+      "encoder": "svt-av1",
+      "fps": 30,
+      "quality": 34,
+      "preset": "10",
+      "maxrate": "6M",
+      "bufsize": "12M",
+      "bitrate": "4M",
+      "threads": 1,
+      "ffmpeg": "/usr/bin/ffmpeg",
+      "gpu": 0
+    }
+  ],
+  "strategy": {
+    "decode_workers": 2,
+    "encoder_threads": 1,
+    "encoder_workers": 1,
+    "pending_bytes": 536870912,
+    "cache_budget_bytes": 5765305139,
+    "cache_per_page_bytes": 2882652569,
+    "temp_dir": "/tmp/tarvideo-8mp-pipeline-cache",
+    "max_cached_pages": 2,
+    "notes": [
+      "cgroup CPU quota=4 CPUを適用しました（実効CPU数=4）。",
+      "空きRAMをcgroupメモリ残量でも制限しました。",
+      "GPU情報を取得できません。CPUエンコード候補を使用します: [Errno 2] No such file or directory: 'nvidia-smi'",
+      "メモリ配分は概算です。64MiB/decoder、encoder領域、RGBキャッシュ、待機JPEGを同じRAM予算内で計上しています。",
+      "完成チャンクは出力先/.chunksへ保存します。結合前の動画と最終MP4のため出力ディスクの空きが必要です。",
+      "明示されたtemp-dirを優先しました。計画段階ではディレクトリを作成しません。",
+      "指定一時領域の媒体は未判別です。HDD上なら入力とRGBキャッシュI/Oが競合し得ます。"
+    ],
+    "resources": {
+      "cpus": 4,
+      "available_memory_bytes": 14413262848,
+      "gpu_indices": [],
+      "gpu_names": [],
+      "notes": [
+        "cgroup CPU quota=4 CPUを適用しました（実効CPU数=4）。",
+        "空きRAMをcgroupメモリ残量でも制限しました。",
+        "GPU情報を取得できません。CPUエンコード候補を使用します: [Errno 2] No such file or directory: 'nvidia-smi'"
+      ],
+      "memory_budget_bytes": 14413262848,
+      "encoder_reserve_bytes": 268435456,
+      "process_reserve_bytes": 67108864,
+      "decode_worker_bytes": 67108864,
+      "cpu_encoder": true
+    },
+    "status": "verified",
+    "selected_encoders": [
+      {
+        "encoder": "svt-av1",
+        "fps": 30,
+        "quality": 34,
+        "preset": "10",
+        "maxrate": "6M",
+        "bufsize": "12M",
+        "bitrate": "4M",
+        "threads": 1,
+        "ffmpeg": "/usr/bin/ffmpeg",
+        "gpu": 0
+      }
+    ],
+    "input_readers": 1,
+    "read_order": "forward-physical-offset",
+    "input_storage": "hdd-assumed",
+    "jpeg_pixels_hint": 8000000,
+    "encoded_chunk_dir": "/tmp/tarvideo-8mp-pipeline-output/.chunks"
+  },
+  "font": "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+  "pages": [
+    {
+      "page": 1,
+      "frames": 450,
+      "tar_start": 1,
+      "tar_end": 47,
+      "preprocess_seconds": 3.9516516809999302,
+      "clips": [
+        {
+          "tile": 1,
+          "row": 1,
+          "column": 2,
+          "tar_path": "group0/sample1.tar",
+          "basename": "sample1.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.10796837999987474,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 2,
+          "row": 1,
+          "column": 3,
+          "tar_path": "group0/sample2.tar",
+          "basename": "sample2.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.108359973000006,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 3,
+          "row": 1,
+          "column": 4,
+          "tar_path": "group0/sample3.tar",
+          "basename": "sample3.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.09731895200002327,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 4,
+          "row": 1,
+          "column": 5,
+          "tar_path": "group0/sample4.tar",
+          "basename": "sample4.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.08684311900015018,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 5,
+          "row": 1,
+          "column": 6,
+          "tar_path": "group0/sample5.tar",
+          "basename": "sample5.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.0835013739997521,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 6,
+          "row": 1,
+          "column": 7,
+          "tar_path": "group0/sample6.tar",
+          "basename": "sample6.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.0835700069997074,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 7,
+          "row": 1,
+          "column": 8,
+          "tar_path": "group0/sample7.tar",
+          "basename": "sample7.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.08609282299994447,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 8,
+          "row": 2,
+          "column": 1,
+          "tar_path": "group0/sample8.tar",
+          "basename": "sample8.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.09052427699998589,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 9,
+          "row": 2,
+          "column": 2,
+          "tar_path": "group0/sample9.tar",
+          "basename": "sample9.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.09129750500005684,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 10,
+          "row": 2,
+          "column": 3,
+          "tar_path": "group0/sample10.tar",
+          "basename": "sample10.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.091975812000328,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 11,
+          "row": 2,
+          "column": 4,
+          "tar_path": "group0/sample11.tar",
+          "basename": "sample11.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.09308494899960351,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 12,
+          "row": 2,
+          "column": 5,
+          "tar_path": "group0/sample12.tar",
+          "basename": "sample12.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.09201557200003663,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 13,
+          "row": 2,
+          "column": 6,
+          "tar_path": "group0/sample13.tar",
+          "basename": "sample13.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.09142729199993482,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 14,
+          "row": 2,
+          "column": 7,
+          "tar_path": "group0/sample14.tar",
+          "basename": "sample14.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.09190027199974793,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 15,
+          "row": 2,
+          "column": 8,
+          "tar_path": "group0/sample15.tar",
+          "basename": "sample15.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.09205708399986179,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 16,
+          "row": 3,
+          "column": 1,
+          "tar_path": "group0/sample16.tar",
+          "basename": "sample16.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.08725106099973345,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 17,
+          "row": 3,
+          "column": 2,
+          "tar_path": "group1/sample17.tar",
+          "basename": "sample17.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.08534289899989744,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 18,
+          "row": 3,
+          "column": 3,
+          "tar_path": "group1/sample18.tar",
+          "basename": "sample18.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.08808007900006487,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 19,
+          "row": 3,
+          "column": 4,
+          "tar_path": "group1/sample19.tar",
+          "basename": "sample19.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.08496093099984137,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 20,
+          "row": 3,
+          "column": 5,
+          "tar_path": "group1/sample20.tar",
+          "basename": "sample20.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.09597856999971555,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 21,
+          "row": 3,
+          "column": 6,
+          "tar_path": "group1/sample21.tar",
+          "basename": "sample21.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.11797156900001937,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 22,
+          "row": 3,
+          "column": 7,
+          "tar_path": "group1/sample22.tar",
+          "basename": "sample22.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.08748394800022652,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 23,
+          "row": 3,
+          "column": 8,
+          "tar_path": "group1/sample23.tar",
+          "basename": "sample23.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.08740020099958201,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 24,
+          "row": 4,
+          "column": 1,
+          "tar_path": "group1/sample24.tar",
+          "basename": "sample24.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.09354402300004949,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 25,
+          "row": 4,
+          "column": 2,
+          "tar_path": "group1/sample25.tar",
+          "basename": "sample25.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.17886256500014497,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 26,
+          "row": 4,
+          "column": 3,
+          "tar_path": "group1/sample26.tar",
+          "basename": "sample26.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.10915160500007914,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 27,
+          "row": 4,
+          "column": 4,
+          "tar_path": "group1/sample27.tar",
+          "basename": "sample27.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.09658270900035859,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 28,
+          "row": 4,
+          "column": 5,
+          "tar_path": "group1/sample28.tar",
+          "basename": "sample28.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.09831514999996216,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 29,
+          "row": 4,
+          "column": 6,
+          "tar_path": "group1/sample29.tar",
+          "basename": "sample29.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.09621001599998635,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 30,
+          "row": 4,
+          "column": 7,
+          "tar_path": "group1/sample30.tar",
+          "basename": "sample30.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.09251783099989552,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 31,
+          "row": 4,
+          "column": 8,
+          "tar_path": "group1/sample31.tar",
+          "basename": "sample31.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.09640265699999873,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 32,
+          "row": 5,
+          "column": 1,
+          "tar_path": "group1/sample32.tar",
+          "basename": "sample32.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.09392604100003155,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 33,
+          "row": 5,
+          "column": 2,
+          "tar_path": "group2/sample33.tar",
+          "basename": "sample33.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.0954586890002247,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 34,
+          "row": 5,
+          "column": 3,
+          "tar_path": "group2/sample34.tar",
+          "basename": "sample34.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.09166884199976266,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 35,
+          "row": 5,
+          "column": 4,
+          "tar_path": "group2/sample35.tar",
+          "basename": "sample35.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.0894340929999089,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 36,
+          "row": 5,
+          "column": 5,
+          "tar_path": "group2/sample36.tar",
+          "basename": "sample36.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.09083878199999162,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 37,
+          "row": 5,
+          "column": 6,
+          "tar_path": "group2/sample37.tar",
+          "basename": "sample37.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.09619442100029119,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 38,
+          "row": 5,
+          "column": 7,
+          "tar_path": "group2/sample38.tar",
+          "basename": "sample38.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.09807791599996563,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 39,
+          "row": 5,
+          "column": 8,
+          "tar_path": "group2/sample39.tar",
+          "basename": "sample39.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.09971812100002353,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 40,
+          "row": 6,
+          "column": 1,
+          "tar_path": "group2/sample40.tar",
+          "basename": "sample40.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.09992967200014391,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 41,
+          "row": 6,
+          "column": 2,
+          "tar_path": "group2/sample41.tar",
+          "basename": "sample41.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.11398046200019962,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 42,
+          "row": 6,
+          "column": 3,
+          "tar_path": "group2/sample42.tar",
+          "basename": "sample42.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.11229053599981853,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 43,
+          "row": 6,
+          "column": 4,
+          "tar_path": "group2/sample43.tar",
+          "basename": "sample43.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.10338541800001622,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 44,
+          "row": 6,
+          "column": 5,
+          "tar_path": "group2/sample44.tar",
+          "basename": "sample44.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.10018519300001572,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 45,
+          "row": 6,
+          "column": 6,
+          "tar_path": "group2/sample45.tar",
+          "basename": "sample45.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.10263789800001177,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 46,
+          "row": 6,
+          "column": 7,
+          "tar_path": "group2/sample46.tar",
+          "basename": "sample46.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.10149245500042525,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 47,
+          "row": 6,
+          "column": 8,
+          "tar_path": "group2/sample47.tar",
+          "basename": "sample47.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.10486093400004393,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 450,
+              "start_seconds": 0.0,
+              "end_seconds": 15.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        }
+      ],
+      "physical_image_reads": 1410,
+      "peak_pending_jpeg_bytes": 691648,
+      "rgb_cache_bytes": 665971200,
+      "compose_pipe_encode_seconds": 23.363375988999906,
+      "encoder_gpu": null
+    },
+    {
+      "page": 2,
+      "frames": 450,
+      "tar_start": 48,
+      "tar_end": 49,
+      "preprocess_seconds": 0.20981888599999365,
+      "clips": [
+        {
+          "tile": 48,
+          "row": 1,
+          "column": 2,
+          "tar_path": "group2/sample48.tar",
+          "basename": "sample48.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.12763054400011242,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 450,
+              "end_frame": 900,
+              "start_seconds": 15.0,
+              "end_seconds": 30.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 49,
+          "row": 1,
+          "column": 3,
+          "tar_path": "group3/sample49.tar",
+          "basename": "sample49.tar",
+          "image_count": 300,
+          "sample_count": 30,
+          "valid_count": 30,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.09694639899998947,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 450,
+              "end_frame": 900,
+              "start_seconds": 15.0,
+              "end_seconds": 30.0,
+              "page_start_frame": 0,
+              "page_end_frame": 450,
+              "hold_start_seconds": null
+            }
+          ]
+        }
+      ],
+      "physical_image_reads": 60,
+      "peak_pending_jpeg_bytes": 688924,
+      "rgb_cache_bytes": 28339200,
+      "compose_pipe_encode_seconds": 18.61653623600023,
+      "encoder_gpu": null
+    }
+  ],
+  "parts": [
+    {
+      "file": "overview_0001.mp4",
+      "partial_file": "overview_0001.partial.mp4",
+      "status": "complete",
+      "planned_frames": 900,
+      "frames": 900,
+      "duration_seconds": 30.0,
+      "submitted_frames": 900,
+      "chunks": [
+        {
+          "file": ".chunks/chunk_00000001.mp4",
+          "status": "complete",
+          "frames": 450,
+          "submitted_frames": 450,
+          "page_start_frame": 0,
+          "part_start_frame": 0,
+          "retained": false,
+          "error": null
+        },
+        {
+          "file": ".chunks/chunk_00000002.mp4",
+          "status": "complete",
+          "frames": 450,
+          "submitted_frames": 450,
+          "page_start_frame": 0,
+          "part_start_frame": 450,
+          "retained": false,
+          "error": null
+        }
+      ],
+      "size_bytes": 1628513
+    }
+  ],
+  "errors": [],
+  "layout": {
+    "rows": 6,
+    "columns": 8,
+    "clips_per_page": 47,
+    "counter": {
+      "row": 1,
+      "column": 1,
+      "clock": "part_elapsed"
+    }
+  },
+  "totals": {
+    "archives": 49,
+    "images": 14700,
+    "samples": 1470,
+    "valid_images": 1470,
+    "output_frames": 900,
+    "frames_submitted": 900,
+    "error_clips": 0
+  },
+  "elapsed_seconds": 48.029816953000136,
+  "end_to_end_fps": 18.738359983355764,
+  "exit_code": 0
+}

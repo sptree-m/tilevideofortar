@@ -1,0 +1,174 @@
+{
+  "input": {
+    "archives": 49,
+    "images_per_archive": 300,
+    "source_fps": 10,
+    "sample_fps": 1,
+    "image_size": [
+      4000,
+      2000
+    ],
+    "total_images": 14700,
+    "total_bytes": 2499727360,
+    "jpeg_payload_bytes_min": 161783,
+    "jpeg_payload_bytes_max": 172912,
+    "member_storage_order": "reverse frame order",
+    "fixture": "Each tar reuses one static 8MP JPEG 300 times. Colored background, rectangle and tar ID; highly compressible.",
+    "generation_seconds": 4.6100262559998555,
+    "decoded_samples": 1470
+  },
+  "layout": {
+    "rows": 6,
+    "columns": 8,
+    "counter": {
+      "row": 1,
+      "column": 1,
+      "clock": "part_elapsed"
+    },
+    "clips_per_page": 47,
+    "page_clip_counts": [
+      47,
+      2
+    ]
+  },
+  "playback": {
+    "speed_multiplier": 2,
+    "repeat": 15,
+    "tar_original_seconds": 30,
+    "tar_output_seconds": 15
+  },
+  "environment": {
+    "platform": "Linux-6.18.57-x86_64-with-glibc2.41",
+    "cpu": "AMD EPYC 9V74 virtual machine; 5 OS logical CPUs, effective cgroup CPU quota 4",
+    "python": "3.12.14",
+    "pillow": "13.0.0",
+    "numpy": "2.3.5",
+    "ffmpeg": "7.1.5",
+    "svt_av1": "2.3.0",
+    "gpu": "No usable NVIDIA GPU or driver. Both AV1 and HEVC NVENC probes failed with Cannot load libcuda.so.1; SVT-AV1 CPU fallback used. No A6000 hardware was tested.",
+    "storage": "Cloud /tmp storage, medium unidentified; freshly generated input may be in the OS page cache. No physical HDD benchmark."
+  },
+  "strategy": {
+    "decode_workers": 2,
+    "encoder_threads": 1,
+    "encoder_workers": 1,
+    "pending_bytes": 536870912,
+    "cache_budget_bytes": 5765305139,
+    "cache_per_page_bytes": 2882652569,
+    "temp_dir": "/tmp/tarvideo-8mp-pipeline-cache",
+    "max_cached_pages": 2,
+    "notes": [
+      "cgroup CPU quota=4 CPUを適用しました（実効CPU数=4）。",
+      "空きRAMをcgroupメモリ残量でも制限しました。",
+      "GPU情報を取得できません。CPUエンコード候補を使用します: [Errno 2] No such file or directory: 'nvidia-smi'",
+      "メモリ配分は概算です。64MiB/decoder、encoder領域、RGBキャッシュ、待機JPEGを同じRAM予算内で計上しています。",
+      "完成チャンクは出力先/.chunksへ保存します。結合前の動画と最終MP4のため出力ディスクの空きが必要です。",
+      "明示されたtemp-dirを優先しました。計画段階ではディレクトリを作成しません。",
+      "指定一時領域の媒体は未判別です。HDD上なら入力とRGBキャッシュI/Oが競合し得ます。"
+    ],
+    "resources": {
+      "cpus": 4,
+      "available_memory_bytes": 14413262848,
+      "gpu_indices": [],
+      "gpu_names": [],
+      "notes": [
+        "cgroup CPU quota=4 CPUを適用しました（実効CPU数=4）。",
+        "空きRAMをcgroupメモリ残量でも制限しました。",
+        "GPU情報を取得できません。CPUエンコード候補を使用します: [Errno 2] No such file or directory: 'nvidia-smi'"
+      ],
+      "memory_budget_bytes": 14413262848,
+      "encoder_reserve_bytes": 268435456,
+      "process_reserve_bytes": 67108864,
+      "decode_worker_bytes": 67108864,
+      "cpu_encoder": true
+    },
+    "status": "verified",
+    "selected_encoders": [
+      {
+        "encoder": "svt-av1",
+        "fps": 30,
+        "quality": 34,
+        "preset": "10",
+        "maxrate": "6M",
+        "bufsize": "12M",
+        "bitrate": "4M",
+        "threads": 1,
+        "ffmpeg": "/usr/bin/ffmpeg",
+        "gpu": 0
+      }
+    ],
+    "input_readers": 1,
+    "read_order": "forward-physical-offset",
+    "input_storage": "hdd-assumed",
+    "jpeg_pixels_hint": 8000000,
+    "encoded_chunk_dir": "/tmp/tarvideo-8mp-pipeline-output/.chunks"
+  },
+  "pipeline": {
+    "input_readers": 1,
+    "read_order": "forward-physical-offset",
+    "decoded_images": 1470,
+    "physical_image_reads": 1470,
+    "peak_pending_jpeg_bytes": 691648,
+    "pending_jpeg_budget_bytes": 536870912,
+    "encoded_chunks": 2,
+    "frames_per_chunk": [
+      450,
+      450
+    ],
+    "final_concat": "-c:v copy",
+    "final_reencode_count": 0,
+    "completed_rgb_cache_cleanup": true,
+    "chunk_cleanup": true,
+    "per_page_cache_bytes": [
+      665971200,
+      28339200
+    ]
+  },
+  "output": {
+    "file": "demo-output/overview_0001.mp4",
+    "codec": "AV1 Main, yuv420p, BT.709 limited",
+    "resolution": [
+      3840,
+      2160
+    ],
+    "fps": 30,
+    "frames": 900,
+    "pages": 2,
+    "duration_seconds": 30.0,
+    "bytes": 1628513,
+    "bitrate_bits_per_second": 434270
+  },
+  "timing": {
+    "elapsed_seconds": 48.029816953000136,
+    "end_to_end_output_fps": 18.738359983355764,
+    "includes": "Resource inspection, failed GPU probes and CPU preflight, metadata scan, selected 8MP JPEG decode, compose, counter update, pipe, chunk encode and stream-copy concat with faststart; excludes fixture generation.",
+    "pages": [
+      {
+        "page": 1,
+        "frames": 450,
+        "tar_start": 1,
+        "tar_end": 47,
+        "preprocess_seconds": 3.9516516809999302,
+        "physical_image_reads": 1410,
+        "peak_pending_jpeg_bytes": 691648,
+        "rgb_cache_bytes": 665971200,
+        "compose_pipe_encode_seconds": 23.363375988999906,
+        "encoder_gpu": null
+      },
+      {
+        "page": 2,
+        "frames": 450,
+        "tar_start": 48,
+        "tar_end": 49,
+        "preprocess_seconds": 0.20981888599999365,
+        "physical_image_reads": 60,
+        "peak_pending_jpeg_bytes": 688924,
+        "rgb_cache_bytes": 28339200,
+        "compose_pipe_encode_seconds": 18.61653623600023,
+        "encoder_gpu": null
+      }
+    ],
+    "measurement_note": "Run started after the complete acceptance suite finished. Cloud hardware, CPU quotas, source dimensions and threading differ from older demos; this is not an isolated before/after performance comparison."
+  },
+  "quality_limit": "Each tar contains the same static 8MP JPEG payload 300 times. These synthetic, highly compressible images do not predict real video bitrate, cold HDD throughput, or Deep Learning Box/A6000 utilization."
+}
