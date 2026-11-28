@@ -18,3 +18,11 @@
 実ビルド・CPU実行環境はDebian 13のLinux x86_64、ホストglibc 2.41である。古い公開ABIを指定してビルドし、同梱する全ELFを別途監査している。これだけでUbuntu 22.04 / 24.04の実動確認済みとは扱わない。Ubuntuの実OS・A6000×2での実行は本記録時点では未検証。GitHub ActionsのOS別検証結果が得られた場合は、そのrunと検査したアーカイブを区別して追記する。
 
 利用者の対象PCでは、通常の検査に加えて `./tilevideofortar --check-env --encoder hevc-nvenc --json` で実際のGPU圧縮を確認できる。NVIDIAヘッダーが要求するLinuxドライバーの最小条件は530.41.03で、機器・ドライバーの実動判定はこの検査による。
+
+## 公開ReleaseのCI配布物
+
+2026-11-28に [v1.0.0](https://github.com/sptree-m/tilevideofortar/releases/tag/v1.0.0) を公開した。上記のローカルDebianビルドとは別に、同じクリーンなソースcommit `ac3933db62ef6c0a7941e3437ecb3a5b375eb69e` からUbuntu 22.04でビルドし、そのアーカイブをUbuntu 22.04／24.04の両方で実変換検証した。[ビルド・両OS試験](https://github.com/sptree-m/tilevideofortar/actions/runs/46197227947) は成功し、そのrunの公開工程だけを修正後の [公開run](https://github.com/sptree-m/tilevideofortar/actions/runs/46199241834) で再実行した。成果物の再利用時にも元runの3job成功、現在のタグと配布物のcommit一致を検査した。
+
+公開アーカイブは `tilevideofortar-1.0.0-linux-x86_64.tar.gz`、109,664,420 bytes、SHA256は `ec658bc167a4eeb8f3cab2557d2c12f5b8e73af6b54f99c01fa7cb029ecb4c8e`。Releaseから再ダウンロードしたアーカイブのSHA256を元のチェックサムと照合し、両OSの試験JSONも元の記録との一致を確認してから公開した。GitHub側のasset digestもビルド記録と一致する。
+
+Releaseにはこのアーカイブ・SHA256ファイルと `smoke-ubuntu-22.04.json`、`smoke-ubuntu-24.04.json` を添付した。Ubuntu両環境の確認はCPU試験であり、A6000×2・実HDD・100時間入力の性能検証は含まない。配布物ごとにハッシュが異なるため、公開版を取得するときはReleaseに添付したチェックサムを使用する。
