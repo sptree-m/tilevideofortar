@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+build/
+dist/
+
+# Input data, credentials, and unfinished runtime output
+*.tar
+*.tar.*
+*.tgz
+.credentials/
+.env
+.env.*
+.chunks/
+*.partial.mp4
