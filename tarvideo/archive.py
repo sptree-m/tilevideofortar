@@ -118,6 +118,8 @@ class PreparedClip:
     decode_wait_seconds: float = 0.0
     cache_write_seconds: float = 0.0
     read_bytes: int = 0
+    header_read_bytes: int = 0
+    payload_read_bytes: int = 0
     header_count: int = 0
 
     def add_error(self, message: str) -> None:
@@ -138,7 +140,7 @@ class _ReadModeFile:
         if mode not in {"seek", "sequential"}:
             raise ValueError("read_mode must be 'seek' or 'sequential'")
         self.source = source
-        self.mode = mode
+        self.read_mode = mode
         self.cancel = cancel
         self.bytes_read = 0
 
@@ -152,7 +154,7 @@ class _ReadModeFile:
         return data
 
     def seek(self, offset, whence=0):
-        if self.mode != "sequential" or whence == 2:
+        if self.read_mode != "sequential" or whence == 2:
             return self.source.seek(offset, whence)
         current = self.source.tell()
         target = offset if whence == 0 else current + offset
@@ -416,6 +418,7 @@ def _prepare_page(
             reader_done.append(False)
             jobs_per_clip.append(0)
             archive = None
+            source_file = None
             measured_file = None
             try:
                 if not path.name.lower().endswith(ARCHIVE_SUFFIXES):
@@ -424,11 +427,11 @@ def _prepare_page(
                 members = []
                 header_started = time.monotonic()
                 try:
-                    archive = tarfile.open(path, mode="r:")
-                    initial_read_bytes = archive.fileobj.tell()
-                    measured_file = _ReadModeFile(archive.fileobj, read_mode, cancel)
-                    measured_file.bytes_read = initial_read_bytes
-                    archive.fileobj = measured_file
+                    # Wrap before TarFile parses its first header so even an
+                    # initial parse failure has an exact application-byte count.
+                    source_file = path.open("rb")
+                    measured_file = _ReadModeFile(source_file, read_mode, cancel)
+                    archive = tarfile.open(path, mode="r:", fileobj=measured_file)
                     while True:
                         _check_cancel(cancel)
                         member = archive.next()
@@ -446,6 +449,12 @@ def _prepare_page(
                     continue
                 finally:
                     clip.header_seconds += time.monotonic() - header_started
+                    if measured_file is not None:
+                        clip.header_read_bytes = measured_file.bytes_read
+                        # Sequential discard is a header-scan choice only.
+                        # Selected images are sparse among all camera payloads;
+                        # read them directly in increasing physical offset order.
+                        measured_file.read_mode = "seek"
 
                 members.sort(key=lambda item: (natural_key(item[0]), item[1].offset))
                 clip.image_count = len(members)
@@ -525,8 +534,13 @@ def _prepare_page(
             finally:
                 if measured_file is not None:
                     clip.read_bytes = measured_file.bytes_read
-                if archive is not None:
-                    archive.close()
+                    clip.payload_read_bytes = clip.read_bytes - clip.header_read_bytes
+                try:
+                    if archive is not None:
+                        archive.close()
+                finally:
+                    if source_file is not None:
+                        source_file.close()
                 reader_done[index] = True
                 finish_clip(index)
         while pending:
@@ -579,7 +593,11 @@ def prepare_page(
     cache_limit_bytes: int = 2 * 1024 ** 3,
     read_mode: str = "seek",
 ) -> list[PreparedClip]:
-    """Read tar files one at a time and decode selected images concurrently."""
+    """Read tar files one at a time and decode selected images concurrently.
+
+    read_mode controls header traversal. Selected image payloads always use
+    direct forward-ordered seeks, regardless of the header traversal mode.
+    """
     _validate_preparation(image_dir, source_fps, sample_fps, max_member_bytes,
                           max_pixels, pending_bytes, cache_limit_bytes)
     _check_cancel(cancel)

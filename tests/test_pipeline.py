@@ -169,6 +169,8 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual([len(page) for page in prepared], [47, 47, 1])
         self.assertEqual(len(set(pool_ids)), 1, "all pages must share one JPEG decoder pool")
         self.assertEqual(manifest["totals"]["output_frames"], 3)
+        self.assertEqual(manifest["scheduler"]["peak_active_page_leases"], 2,
+                         "completed page leases accumulated beyond the bounded cache window")
         self.assertEqual(list(self.cache.iterdir()), [])
 
     def test_encoder_failure_cancels_preparation_and_joins_workers(self):
@@ -586,7 +588,7 @@ class PipelineTests(unittest.TestCase):
         self.strategy.dynamic_workers = True
         self.strategy.max_decode_workers = 2
         self.strategy.chunk_frames = 6
-        pool = Mock(_max_workers=2)
+        pool = Mock(_max_workers=2, configuration=(2, 0))
         controller = Mock(workers=2)
         encoder_started = threading.Event()
         release_encoder = threading.Event()
@@ -654,7 +656,7 @@ class PipelineTests(unittest.TestCase):
                 self.args.workers = None
                 self.strategy.dynamic_workers = True
                 self.strategy.max_decode_workers = 2
-                pool = Mock(_max_workers=2)
+                pool = Mock(_max_workers=2, configuration=(2, 0))
                 controller = Mock(workers=2)
                 paths = [self.root / "clip.tar"]
                 manifest = self.manifest(paths)
@@ -664,6 +666,7 @@ class PipelineTests(unittest.TestCase):
                     clips = self.prepare(*args, **kwargs)
                     if change == "during_prepare":
                         pool._max_workers = 1
+                        pool.configuration = (1, 1)
                     return clips
 
                 def encode(clips, records, segments, *args):
@@ -687,6 +690,126 @@ class PipelineTests(unittest.TestCase):
                 controller.observe.assert_not_called()
                 self.assertEqual(manifest["totals"]["output_frames"], 1)
                 self.assertEqual(list(self.cache.iterdir()), [])
+
+    def test_runtime_feedback_rejects_generation_changes_even_when_worker_count_matches(self):
+        for change in ("during_prepare", "before_completion", "round_trip"):
+            with self.subTest(change=change):
+                self.output = self.root / f"output_generation_{change}"
+                self.output.mkdir()
+                self.args.output = self.output
+                self.args.workers = None
+                self.strategy.dynamic_workers = True
+                self.strategy.max_decode_workers = 2
+                pool = Mock(_max_workers=2, configuration=(2, 0))
+                controller = Mock(workers=2)
+                paths = [self.root / "clip.tar"]
+                manifest = self.manifest(paths)
+                failures = []
+
+                def prepare(*args, **kwargs):
+                    clips = self.prepare(*args, **kwargs)
+                    if change == "during_prepare":
+                        pool.configuration = (2, 1)
+                    elif change == "round_trip":
+                        pool._max_workers = 1
+                        pool.configuration = (1, 1)
+                        pool._max_workers = 2
+                        pool.configuration = (2, 2)
+                    return clips
+
+                def encode(clips, records, segments, *args):
+                    if change == "before_completion":
+                        pool.configuration = (2, 1)
+                    for segment in segments:
+                        segment.path.write_bytes(b"chunk")
+                        segment.submitted = segment.frames
+                        segment.status = "complete"
+                    return 0.01
+
+                with patch("tarvideo.pipeline.prepare_page", side_effect=prepare), \
+                        patch("tarvideo.pipeline._encode_page", side_effect=encode), \
+                        patch("tarvideo.pipeline.concat_fragments", side_effect=self.concat), \
+                        patch("tarvideo.tuning.AdaptiveDecodePool", return_value=pool), \
+                        patch("tarvideo.tuning.RuntimeController", return_value=controller):
+                    thread = self.run_in_thread(paths, manifest, failures)
+                    thread.join(3)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(failures, [])
+                self.assertEqual(pool.configuration[0], 2)
+                controller.observe.assert_not_called()
+                self.assertEqual(manifest["totals"]["output_frames"], 1)
+                self.assertEqual(list(self.cache.iterdir()), [])
+
+    def test_runtime_feedback_distinguishes_remaining_pages_from_eligible_unstarted_pages(self):
+        paths = [self.root / f"clip{index}.tar" for index in range(95)]
+        manifest = self.manifest(paths)
+        self.args.workers = None
+        self.strategy.dynamic_workers = True
+        self.strategy.max_decode_workers = 2
+        pool = Mock(_max_workers=2, configuration=(2, 0))
+        controller = Mock(workers=2)
+        first_encoding = threading.Event()
+        second_prepared = threading.Event()
+        release_first = threading.Event()
+        observations, failures = [], []
+        prepare_calls = []
+
+        def prepare(*args, **kwargs):
+            clips = self.prepare(*args, **kwargs)
+            prepare_calls.append(clips)
+            if len(prepare_calls) == 2:
+                second_prepared.set()
+            return clips
+
+        def observe(metrics):
+            observations.append(dict(metrics))
+            return None
+        controller.observe.side_effect = observe
+
+        class Encoder:
+            def __init__(self, config, partial_path, log_path):
+                self.path = partial_path
+                self.frames = 0
+
+            def write(self, frame):
+                if frame == 1:
+                    first_encoding.set()
+                    if not release_first.wait(5):
+                        raise TimeoutError("test never released the first page")
+                self.frames += 1
+
+            def finish(self):
+                self.path.write_bytes(b"chunk")
+
+            def abort(self):
+                pass
+
+        with patch("tarvideo.pipeline.prepare_page", side_effect=prepare), \
+                patch("tarvideo.pipeline.Renderer", return_value=self.renderer()), \
+                patch("tarvideo.pipeline.compose_frame", side_effect=lambda base, images: base), \
+                patch("tarvideo.pipeline.FrameEncoder", Encoder), \
+                patch("tarvideo.pipeline.concat_fragments", side_effect=self.concat), \
+                patch("tarvideo.tuning.AdaptiveDecodePool", return_value=pool), \
+                patch("tarvideo.tuning.RuntimeController", return_value=controller):
+            thread = self.run_in_thread(paths, manifest, failures)
+            try:
+                self.assertTrue(first_encoding.wait(3))
+                self.assertTrue(second_prepared.wait(3), "second page was not prefetched")
+            finally:
+                release_first.set()
+                thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(failures, [])
+        self.assertEqual(len(observations), 3)
+        self.assertEqual([item["remaining_pages"] for item in observations], [2, 1, 0])
+        self.assertEqual(observations[0]["eligible_remaining_pages"], 1,
+                         "already-prefetched page was counted as a future tuning candidate")
+        self.assertEqual(observations[-1]["eligible_remaining_pages"], 0)
+        for metrics in observations:
+            self.assertGreaterEqual(metrics["eligible_remaining_pages"], 0)
+            self.assertLessEqual(metrics["eligible_remaining_pages"], metrics["remaining_pages"])
+        self.assertEqual(manifest["totals"]["output_frames"], 3)
+        self.assertEqual(list(self.cache.iterdir()), [])
 
 
 if __name__ == "__main__":

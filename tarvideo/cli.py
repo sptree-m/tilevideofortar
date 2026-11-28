@@ -272,6 +272,7 @@ def run(args: argparse.Namespace, paths: list[Path], started_at=None) -> int:
         payload = strategy.to_dict()
         payload.update(status='verified', selected_encoders=[asdict(c) for c in configs],
                        input_readers=1, read_order='forward-physical-offset', read_mode=tuned.read_mode,
+                       payload_read_mode='seek',
                        chunk_frames=tuned.chunk_frames, max_decode_workers=tuned.max_decode_workers,
                        dynamic_workers=strategy.dynamic_workers, mux_budget_bytes=strategy.mux_budget_bytes,
                        startup_tuning=tuned.report,

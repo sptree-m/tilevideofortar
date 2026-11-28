@@ -85,7 +85,7 @@ class _ActiveEncoders:
 
 def _encode_page(clips, records, segments, config, args, page_id, total_pages,
                  archive_count, cancel, active):
-    """One page stays on one GPU, including any fragments at part boundaries."""
+    """Encode assigned chunks while retaining the shared page cache."""
     arrays = []
     encoder = None
     started = time.monotonic()
@@ -188,7 +188,7 @@ def run_pipeline(paths, args, configs, strategy, manifest, logger, checkpoint=la
     pending = {}  # encoding future -> (segment, page lease, actor index)
     mux_pending = {}  # mux future -> (part number, reserved output bytes)
     ready = []  # (segment, page lease), including jobs not yet assigned
-    leases = []
+    leases = {}  # cache path -> unfinished page; completed metadata is in manifest
     caches = set()
     all_segments = []
     live_chunks = set()
@@ -202,12 +202,13 @@ def run_pipeline(paths, args, configs, strategy, manifest, logger, checkpoint=la
     last_checkpoint = time.monotonic()
     failure = None
     last_completion = time.monotonic()
+    completed_pages = 0
     mux_seconds_per_frame = 0.0
     manifest.setdefault('runtime_tuning', [])
     manifest.setdefault('scheduler', {}).update(
-        chunk_frames=chunk_frames, read_mode=read_mode, encoder_slots=len(configs),
+        chunk_frames=chunk_frames, read_mode=read_mode, payload_read_mode='seek', encoder_slots=len(configs),
         mux_budget_bytes=mux_budget, max_mux_pending=mux_limit,
-        peak_page_caches=0, peak_temporary_video_bytes=0,
+        peak_page_caches=0, peak_active_page_leases=0, peak_temporary_video_bytes=0,
     )
 
     def file_size(path):
@@ -243,7 +244,7 @@ def run_pipeline(paths, args, configs, strategy, manifest, logger, checkpoint=la
         manifest['scheduler']['peak_page_caches'] = max(manifest['scheduler']['peak_page_caches'], len(caches))
         def prepare():
             start = time.monotonic()
-            workers_start = decoder._max_workers
+            workers_start, generation_start = decoder.configuration if dynamic else (decoder._max_workers, 0)
             clips = prepare_page(
                 paths[offset:offset + CLIPS_PER_PAGE], args.image_dir, cache,
                 source_fps=args.source_fps, sample_fps=args.sample_fps,
@@ -252,10 +253,12 @@ def run_pipeline(paths, args, configs, strategy, manifest, logger, checkpoint=la
                 pending_bytes=strategy.pending_bytes, cache_limit_bytes=strategy.cache_per_page_bytes,
                 read_mode=read_mode,
             )
-            return clips, cache, time.monotonic() - start, offset, workers_start, decoder._max_workers
+            workers_end, generation_end = decoder.configuration if dynamic else (decoder._max_workers, 0)
+            return (clips, cache, time.monotonic() - start, offset, workers_start, workers_end,
+                    generation_start, generation_end)
         return reader.submit(prepare)
 
-    def register_page(clips, cache, elapsed, offset, workers_start, workers_end):
+    def register_page(clips, cache, elapsed, offset, workers_start, workers_end, generation_start, generation_end):
         nonlocal current_part
         durations = [playback_frames(c.image_count, args.source_fps, args.sample_fps, args.repeat)
                      if c.sample_count else 0 for c in clips]
@@ -267,14 +270,15 @@ def run_pipeline(paths, args, configs, strategy, manifest, logger, checkpoint=la
                     peak_pending_jpeg_bytes=max(getattr(c, 'peak_pending_bytes', 0) for c in clips),
                     rgb_cache_bytes=sum(c.sample_count for c in clips) * 480 * 328 * 3,
                     chunk_count=0, encoder_gpus=[], compose_pipe_encode_seconds=0.0,
-                    decode_workers_start=workers_start, decode_workers_end=workers_end)
-        occupied_cache = sum(lease['page']['rgb_cache_bytes'] for lease in leases if lease['cache'] in caches)
+                    decode_workers_start=workers_start, decode_workers_end=workers_end,
+                    decode_generation_start=generation_start, decode_generation_end=generation_end)
+        occupied_cache = sum(lease['page']['rgb_cache_bytes'] for lease in leases.values())
         if occupied_cache + page['rgb_cache_bytes'] > strategy.cache_budget_bytes:
             raise ResourceError('actual RGB pages exceed the total cache budget; increase --cache-gib or reduce simultaneous sessions')
         metrics = {'samples': sum(c.sample_count for c in clips), 'prepare_seconds': elapsed,
                    'encoder_backlog': len(pending) + len(ready), 'encoder_slots': len(actors)}
         for name in ('header_seconds', 'read_seconds', 'decode_wait_seconds', 'cache_write_seconds',
-                     'read_bytes', 'header_count'):
+                     'read_bytes', 'header_read_bytes', 'payload_read_bytes', 'header_count'):
             page[name] = sum(getattr(c, name, 0) for c in clips)
             metrics[name] = page[name]
         manifest['pages'].append(page)
@@ -298,7 +302,9 @@ def run_pipeline(paths, args, configs, strategy, manifest, logger, checkpoint=la
             for error in clip.errors[:3]:
                 logger.warning('%s: %s', clip.path.name, error)
         lease = dict(page=page, clips=clips, cache=cache, remaining=0, gpus=set(), metrics=metrics)
-        leases.append(lease)
+        leases[cache] = lease
+        manifest['scheduler']['peak_active_page_leases'] = max(
+            manifest['scheduler']['peak_active_page_leases'], len(leases))
         page_at = 0
         # Metadata intervals are per final part, independent of chunk size.
         while page_at < page['frames']:
@@ -345,10 +351,12 @@ def run_pipeline(paths, args, configs, strategy, manifest, logger, checkpoint=la
         logger.info('ページ%d 準備%.2f秒 / %dフレーム / %dチャンク', page_id, elapsed, page['frames'], page['chunk_count'])
 
     def release_page(lease):
-        nonlocal last_completion
+        nonlocal last_completion, completed_pages
         if lease['remaining'] == 0 and lease['cache'] in caches:
             shutil.rmtree(lease['cache'])
             caches.discard(lease['cache'])
+            leases.pop(lease['cache'], None)
+            completed_pages += 1
             page = lease['page']
             page['encoder_gpus'] = sorted(lease['gpus'])
             page['encoder_gpu'] = page['encoder_gpus'][0] if len(page['encoder_gpus']) == 1 else None
@@ -360,14 +368,19 @@ def run_pipeline(paths, args, configs, strategy, manifest, logger, checkpoint=la
             objective = max(elapsed, mux_seconds_per_frame * page['frames'])
             page['objective_seconds'] = objective
             page['objective_units'] = 'output_frames'
+            workers_now, generation_now = decoder.configuration if dynamic else (decoder._max_workers, 0)
             if (controller is not None and page['decode_workers_start'] == page['decode_workers_end']
-                    and page['decode_workers_end'] == controller.workers):
+                    and page['decode_workers_end'] == workers_now == controller.workers
+                    and page['decode_generation_start'] == page['decode_generation_end'] == generation_now):
                 metrics = dict(lease['metrics'], samples=page['frames'], objective_seconds=objective,
-                               encoder_backlog=len(pending) + len(ready), objective_units='output_frames')
+                               encoder_backlog=len(pending) + len(ready), objective_units='output_frames',
+                               remaining_pages=total_pages - completed_pages,
+                               eligible_remaining_pages=max(0, total_pages - next_offset // CLIPS_PER_PAGE))
                 event = controller.observe(metrics)
                 if event is not None:
                     decoder.set_workers(event['new_workers'])
-                    manifest['runtime_tuning'].append(dict(event, page=page['page']))
+                    manifest['runtime_tuning'].append(dict(event, page=page['page'],
+                                                          decode_generation=decoder.configuration[1]))
                     logger.info('動的資源調整（完成出力の所要時間指標）: %s', event)
             logger.info('ページ%d 全チャンク完了', page['page'])
 
@@ -438,6 +451,7 @@ def run_pipeline(paths, args, configs, strategy, manifest, logger, checkpoint=la
         for number in sorted(sealed):
             part = manifest['parts'][number - 1]
             if part['status'] != 'encoding':
+                sealed.discard(number)
                 continue
             group = segments_by_part[number]
             if not group or not all(s.status == 'complete' for s in group):
@@ -455,6 +469,7 @@ def run_pipeline(paths, args, configs, strategy, manifest, logger, checkpoint=la
             if free < size + 1024**2:
                 raise ResourceError('not enough output disk space for the final MP4 alongside its chunks')
             part['status'] = 'muxing'
+            sealed.discard(number)
             future = muxer.submit(mux_part, number)
             mux_pending[future] = (number, size)
             manifest['scheduler']['peak_temporary_video_bytes'] = max(
@@ -509,7 +524,9 @@ def run_pipeline(paths, args, configs, strategy, manifest, logger, checkpoint=la
                 prefetched = start_prepare(next_offset)
                 next_offset += CLIPS_PER_PAGE
             if next_offset >= len(paths) and prefetched is None:
-                sealed.update(segments_by_part)
+                if current_part is not None:
+                    sealed.add(len(manifest['parts']))
+                    current_part = None
                 schedule_muxes()
                 if not ready and not pending and not mux_pending:
                     break

@@ -184,7 +184,10 @@ class ArchiveTests(unittest.TestCase):
              mock.patch.object(tarfile.TarFile, "extractfile", autospec=True, side_effect=original_extract) as extracted, \
              mock.patch("tarvideo.archive._decode_image", wraps=archive_module._decode_image) as decoded:
             result, frames = self.prepare(path)
-        opened.assert_called_once_with(path, mode="r:")
+        opened.assert_called_once()
+        self.assertEqual(opened.call_args.args, (path,))
+        self.assertEqual(opened.call_args.kwargs["mode"], "r:")
+        self.assertIsInstance(opened.call_args.kwargs["fileobj"], archive_module._ReadModeFile)
         self.assertEqual((result.image_count, result.sample_count, result.valid_count), (21, 3, 3))
         self.assertEqual(result.errors, [])
         self.assertEqual([call.args[1].name for call in extracted.call_args_list], expected_names)
@@ -507,9 +510,86 @@ class ReadModeAndTuningTests(unittest.TestCase):
             for field in ("header_seconds", "read_seconds", "decode_wait_seconds", "cache_write_seconds"):
                 self.assertGreaterEqual(getattr(clip, field), 0)
             self.assertGreater(clip.read_bytes, 3 * len(self.jpeg(40)))
+            self.assertEqual(clip.read_bytes, clip.header_read_bytes + clip.payload_read_bytes)
             results.append(clip)
         self.assertEqual(results[0].cache_path.read_bytes(), results[1].cache_path.read_bytes())
         self.assertGreater(results[1].read_bytes, results[0].read_bytes)
+
+    def test_sequential_headers_do_not_reread_other_camera_payload_gaps(self):
+        members = []
+        selected_bytes = 0
+        for index in reversed(range(21)):
+            jpeg = self.jpeg(index + 30)
+            if index % 10 == 0:
+                selected_bytes += len(jpeg)
+            members.append((f"camera/front/{index}.jpg", jpeg))
+            for camera in range(11):
+                members.append((f"camera/other{camera}/{index}.jpg", b"x" * 32768))
+        path = self.tar(members)
+        original_open = Path.open
+        outputs = []
+        for mode in ("seek", "sequential"):
+            state = {"reads": [], "header_bytes_before_rewind": None, "bytes": 0}
+
+            class TrackingSource:
+                def __init__(self, source):
+                    self.source = source
+
+                def __getattr__(self, name):
+                    return getattr(self.source, name)
+
+                def read(self, size=-1):
+                    offset = self.source.tell()
+                    data = self.source.read(size)
+                    state["reads"].append((offset, len(data)))
+                    state["bytes"] += len(data)
+                    return data
+
+                def seek(self, offset, whence=0):
+                    before = self.source.tell()
+                    after = self.source.seek(offset, whence)
+                    if after < before and state["header_bytes_before_rewind"] is None:
+                        state["header_bytes_before_rewind"] = state["bytes"]
+                    return after
+
+            def tracked_open(opened_path, *args, **kwargs):
+                source = original_open(opened_path, *args, **kwargs)
+                return TrackingSource(source) if opened_path == path else source
+
+            with mock.patch.object(Path, "open", new=tracked_open):
+                clip = archive_module.prepare_page([path], "camera/front", self.root / mode,
+                                                   read_mode=mode)[0]
+            self.assertEqual(clip.valid_count, 3)
+            self.assertEqual(clip.errors, [])
+            self.assertEqual(clip.read_bytes, sum(size for _, size in state["reads"]))
+            self.assertEqual(clip.header_read_bytes, state["header_bytes_before_rewind"])
+            self.assertEqual(clip.payload_read_bytes, selected_bytes)
+            self.assertEqual(state["bytes"] - state["header_bytes_before_rewind"], selected_bytes)
+            if mode == "sequential":
+                self.assertGreater(clip.header_read_bytes, path.stat().st_size * .95)
+                self.assertLessEqual(clip.read_bytes, path.stat().st_size + selected_bytes)
+                self.assertLess(clip.read_bytes, path.stat().st_size * 1.1)
+            outputs.append(clip.cache_path.read_bytes())
+        self.assertEqual(outputs[0], outputs[1])
+
+    def test_header_byte_metrics_include_initial_and_later_parse_failures(self):
+        invalid = self.root / "invalid.tar"
+        invalid.write_bytes(b"broken tar header")
+        truncated = self.root / "truncated.tar"
+        member = tarfile.TarInfo("camera/front/0.jpg")
+        member.size = 1024 * 1024
+        truncated.write_bytes(member.tobuf() + self.jpeg(40))
+        for path in (invalid, truncated):
+            for mode in ("seek", "sequential"):
+                with self.subTest(path=path.name, mode=mode):
+                    clip = prepare_clip(path, "camera/front", self.root / "failure.rgb", read_mode=mode)
+                    self.assertTrue(clip.errors)
+                    self.assertEqual(clip.valid_count, 0)
+                    self.assertGreater(clip.header_read_bytes, 0)
+                    self.assertEqual(clip.read_bytes, clip.header_read_bytes)
+                    self.assertEqual(clip.payload_read_bytes, 0)
+                    expected = path.stat().st_size if path == invalid or mode == "sequential" else 512
+                    self.assertEqual(clip.header_read_bytes, expected)
 
     def test_invalid_read_mode_is_rejected(self):
         path = self.tar([("camera/front/0.jpg", self.jpeg(40))])

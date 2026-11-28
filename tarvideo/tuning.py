@@ -43,6 +43,7 @@ class AdaptiveDecodePool:
             raise ValueError("initial_workers must be within max_workers")
         self.capacity = max_workers
         self._limit = initial_workers
+        self._generation = 0
         self._running = 0
         self._condition = threading.Condition()
         self._cancel = cancel if cancel is not None else threading.Event()
@@ -54,11 +55,19 @@ class AdaptiveDecodePool:
         with self._condition:
             return self._limit
 
+    @property
+    def configuration(self):
+        """Read the admitted concurrency and its revision atomically."""
+        with self._condition:
+            return self._limit, self._generation
+
     def set_workers(self, workers):
         if isinstance(workers, bool) or not isinstance(workers, int) or not 1 <= workers <= self.capacity:
             raise ValueError("workers outside the memory-safe pool capacity")
         with self._condition:
-            self._limit = workers
+            if self._limit != workers:
+                self._limit = workers
+                self._generation += 1
             self._condition.notify_all()
 
     def submit(self, function, *args, **kwargs):
@@ -93,7 +102,18 @@ class AdaptiveDecodePool:
 
 
 class RuntimeController:
-    """Windowed, workload-normalized experiments with regression rollback."""
+    """Completion-time experiments with bounded retries and regime detection.
+
+    Backoff uses stable incumbent windows, not candidate or settling windows.
+    It is finite: unchanged conditions are revisited slowly, and persistent
+    changes unlock candidates promptly without mistaking trial regressions for
+    a changed workload. The caller excludes old/mixed decoder generations.
+    """
+    AUDIT_INTERVAL = 64
+    MAX_BACKOFF = 128
+    DRIFT_FRACTION = 0.25
+    DRIFT_WINDOWS = 2
+
     def __init__(self, initial_workers, max_workers, manual=False, window=3, min_gain=0.10):
         self.workers = initial_workers
         self.max_workers = max_workers
@@ -104,6 +124,63 @@ class RuntimeController:
         self._observations = []
         self._experiment = None
         self._cooldown = 0
+        self._stable_windows = 0
+        self._baseline = None
+        self._drift_direction = 0
+        self._drift_count = 0
+        self._backoff = {}
+        self._backoff_notices = set()
+        self._last_audit = 0
+
+    def _event(self, **values):
+        event = dict(old_workers=self.workers, new_workers=self.workers,
+                     stable_window=self._stable_windows)
+        event.update(values)
+        self.history.append(event)
+        return event
+
+    def _detect_drift(self, score):
+        if self._baseline is None:
+            self._baseline = score
+            return None
+        relative = score / self._baseline - 1
+        direction = 1 if relative >= self.DRIFT_FRACTION else -1 if relative <= -self.DRIFT_FRACTION else 0
+        if not direction:
+            self._drift_direction = self._drift_count = 0
+            return None
+        self._drift_count = self._drift_count + 1 if direction == self._drift_direction else 1
+        self._drift_direction = direction
+        if self._drift_count < self.DRIFT_WINDOWS:
+            return None
+        previous = self._baseline
+        self._baseline = score
+        self._drift_direction = self._drift_count = 0
+        self._backoff.clear()
+        self._backoff_notices.clear()
+        # A fresh regime may benefit from fewer workers even at the old cap.
+        self._last_audit = self._stable_windows - self.AUDIT_INTERVAL
+        return self._event(action="drift", reason="persistent incumbent completion-time change",
+                           score=score, baseline=previous, relative_change=relative,
+                           backoff_cleared=True)
+
+    def _retry_state(self, transition):
+        state = self._backoff.get(transition)
+        return state if state and self._stable_windows < state["until"] else None
+
+    def _notice_backoff(self, transition, state, score):
+        key = (transition, state["until"])
+        if key in self._backoff_notices:
+            return None
+        self._backoff_notices.add(key)
+        return self._event(action="backoff", reason="failed transition is waiting before another trial",
+                           transition=list(transition), score=score,
+                           backoff_windows=state["windows"], failures=state["failures"],
+                           retry_after_stable_window=state["until"])
+
+    def _enough_remaining(self, observations):
+        remaining = [o[key] for o in observations for key in ("remaining_pages", "eligible_remaining_pages")
+                     if isinstance(o.get(key), (int, float)) and math.isfinite(o[key])]
+        return not remaining or min(remaining) >= 2 * self.window
 
     def observe(self, metrics):
         units = metrics.get("samples", metrics.get("images", 0))
@@ -124,20 +201,38 @@ class RuntimeController:
             baseline, before = self._experiment
             self._experiment = None
             self._cooldown = 1
-            regression = score > baseline * (1 + self.min_gain)
-            no_gain_for_more_workers = old > before and score >= baseline * (1 - self.min_gain)
-            if regression or no_gain_for_more_workers:
+            self._drift_direction = self._drift_count = 0
+            # Resource use is not the KPI: fewer workers also need an actual
+            # completion-time improvement, rather than a tolerated slowdown.
+            gain = 1 - score / baseline
+            if score > baseline * (1 - self.min_gain):
                 self.workers = before
-                event = dict(action="rollback", old_workers=old, new_workers=before,
-                             reason=("normalized completion time regressed" if regression else
-                                     "extra workers did not improve completion time"), score=score, baseline=baseline)
+                transition = (before, old)
+                failures = self._backoff.get(transition, {}).get("failures", 0) + 1
+                delay = min(self.MAX_BACKOFF, 4 * (2 ** min(failures - 1, 5)))
+                state = dict(failures=failures, windows=delay, until=self._stable_windows + delay)
+                self._backoff[transition] = state
+                self._backoff_notices = {notice for notice in self._backoff_notices if notice[0] != transition}
+                return self._event(action="rollback", old_workers=old, new_workers=before,
+                                   reason="candidate did not improve completion time enough",
+                                   score=score, baseline=baseline, measured_gain=gain,
+                                   transition=list(transition), backoff_windows=delay,
+                                   failures=failures, retry_after_stable_window=state["until"])
             else:
-                event = dict(action="accept", old_workers=old, new_workers=old,
-                             reason="measured window did not regress", score=score, baseline=baseline)
-            self.history.append(event)
-            return event
+                self._baseline = score
+                self._backoff.clear()
+                self._backoff_notices.clear()
+                return self._event(action="accept", reason="measured completion time improved",
+                                   score=score, baseline=baseline, measured_gain=gain)
         if self._cooldown:
             self._cooldown -= 1
+            self._drift_direction = self._drift_count = 0
+            return None
+        self._stable_windows += 1
+        drift = self._detect_drift(score)
+        if drift is not None:
+            return drift
+        if not self._enough_remaining(observations):
             return None
         io = sum(o.get("header_seconds", 0) + o.get("read_seconds", 0) +
                  o.get("cache_write_seconds", 0) for o in observations)
@@ -149,12 +244,22 @@ class RuntimeController:
         elif (io > decode_wait * 3 or busy_encoder) and old > 1:
             new, reason = max(1, old // 2), "I/O or encoder backlog dominates"
         else:
-            return None
+            new, reason = None, None
+        waiting = self._retry_state((old, new)) if new is not None else None
+        if new is None or waiting is not None:
+            if self._stable_windows - self._last_audit >= self.AUDIT_INTERVAL:
+                audit = max(1, old // 2) if old > 1 else min(self.max_workers, 2)
+                if audit != old and self._retry_state((old, audit)) is None:
+                    new, reason, waiting = audit, "periodic concurrency audit", None
+            if new is None:
+                return None
+            if waiting is not None:
+                return self._notice_backoff((old, new), waiting, score)
         self.workers = new
         self._experiment = (score, old)
-        event = dict(action="experiment", old_workers=old, new_workers=new, reason=reason, score=score)
-        self.history.append(event)
-        return event
+        self._last_audit = self._stable_windows
+        self._drift_direction = self._drift_count = 0
+        return self._event(action="experiment", old_workers=old, new_workers=new, reason=reason, score=score)
 
 
 class _RepresentativeFrames(Sequence):

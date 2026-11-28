@@ -236,6 +236,15 @@ class RuntimeControlTests(unittest.TestCase):
                                             read_seconds=1, **kwargs))
         return event
 
+    def completion_window(self, controller, seconds=1.0, **kwargs):
+        event = None
+        for _ in range(controller.window):
+            metrics = dict(samples=1, objective_seconds=seconds,
+                           decode_wait_seconds=1, read_seconds=0.01)
+            metrics.update(kwargs)
+            event = controller.observe(metrics)
+        return event
+
     def test_more_workers_need_measured_gain_and_regressions_roll_back(self):
         controller = RuntimeController(2, 8)
         event = self.window(controller)
@@ -267,6 +276,138 @@ class RuntimeControlTests(unittest.TestCase):
                                           decode_wait_seconds=1, read_seconds=0.1))
         self.assertAlmostEqual(burst_event["score"], even_event["score"])
         self.assertEqual(burst_event["new_workers"], even_event["new_workers"])
+
+    def test_long_unchanged_workload_backs_off_retries_without_permanent_freeze(self):
+        controller = RuntimeController(2, 8)
+        page_count = 9000
+        elapsed = 0
+        for index in range(page_count):
+            seconds = 1 if controller.workers == 2 else 2
+            elapsed += seconds
+            controller.observe(dict(samples=1, objective_seconds=seconds,
+                                    decode_wait_seconds=1, read_seconds=0.01,
+                                    remaining_pages=page_count - index - 1,
+                                    eligible_remaining_pages=page_count - index - 1))
+        rollbacks = [e for e in controller.history if e["action"] == "rollback"
+                     and e["transition"] == [2, 4]]
+        self.assertEqual([e["backoff_windows"] for e in rollbacks[:6]], [4, 8, 16, 32, 64, 128])
+        self.assertGreater(len(rollbacks), 6)  # Capped backoff still permits later trials.
+        self.assertTrue(all(e["backoff_windows"] == 128 for e in rollbacks[5:]))
+        experiments = [e for e in controller.history if e["action"] == "experiment"]
+        self.assertLess(len(experiments), 100)
+        self.assertLess(elapsed, page_count * 1.04)
+        self.assertEqual(controller.workers, 2)
+        self.assertFalse(any(e["action"] == "drift" for e in controller.history))
+        # Waiting emits one notice, rather than a history entry for every window.
+        self.assertLess(len(controller.history), 200)
+        for rollback, following in zip(rollbacks, rollbacks[1:]):
+            self.assertGreaterEqual(following["stable_window"], rollback["retry_after_stable_window"])
+
+    def test_sustained_incumbent_change_unlocks_failed_transition(self):
+        controller = RuntimeController(2, 8)
+        self.completion_window(controller)
+        failed = self.completion_window(controller, seconds=2)
+        self.assertEqual(failed["action"], "rollback")
+        # Trial and settling windows must not look like persistent workload drift.
+        self.assertIsNone(self.completion_window(controller, seconds=2))
+        self.completion_window(controller, seconds=1.3)
+        drift = self.completion_window(controller, seconds=1.3)
+        self.assertEqual(drift["action"], "drift")
+        self.assertTrue(drift["backoff_cleared"])
+        self.assertEqual(drift["baseline"], 1)
+        self.assertLess(drift["stable_window"], failed["retry_after_stable_window"])
+        trial = self.completion_window(controller, seconds=1.3)
+        self.assertEqual((trial["action"], trial["new_workers"]), ("experiment", 4))
+        accepted = self.completion_window(controller, seconds=1.0)
+        self.assertEqual(accepted["action"], "accept")
+
+    def test_drift_uses_fixed_baseline_and_requires_two_windows_in_same_direction(self):
+        controller = RuntimeController(1, 1)
+        for seconds in (1.0, 1.1, 1.2, 1.3):
+            self.assertIsNone(self.completion_window(controller, seconds))
+        self.assertEqual(self.completion_window(controller, 1.3)["action"], "drift")
+        alternating = RuntimeController(1, 1)
+        for seconds in (1.0, 1.3, 0.7, 1.3):
+            self.assertIsNone(self.completion_window(alternating, seconds))
+        event = self.completion_window(alternating, 1.3)
+        self.assertEqual(event["action"], "drift")
+        self.assertEqual(len(alternating.history), 1)
+
+    def test_fewer_workers_also_need_ten_percent_completion_time_improvement(self):
+        for seconds, action in ((1.09, "rollback"), (1.0, "rollback"),
+                                (0.95, "rollback"), (0.8, "accept")):
+            with self.subTest(candidate_seconds=seconds):
+                controller = RuntimeController(4, 4)
+                trial = self.completion_window(controller, decode_wait_seconds=0, read_seconds=10)
+                self.assertEqual(trial["new_workers"], 2)
+                result = self.completion_window(controller, seconds, decode_wait_seconds=0, read_seconds=10)
+                self.assertEqual(result["action"], action)
+                self.assertEqual(controller.workers, 2 if action == "accept" else 4)
+
+    def test_exact_ten_percent_improvement_is_accepted_in_both_directions(self):
+        for initial, maximum, timings, expected in (
+                (2, 8, {}, 4),
+                (4, 4, dict(decode_wait_seconds=0, read_seconds=10), 2)):
+            with self.subTest(initial=initial):
+                controller = RuntimeController(initial, maximum)
+                self.completion_window(controller, **timings)
+                result = self.completion_window(controller, 0.9, **timings)
+                self.assertEqual(result["action"], "accept")
+                self.assertEqual(controller.workers, expected)
+
+    def test_new_experiments_need_global_and_eligible_remaining_work(self):
+        for global_remaining, eligible in ((5, 100), (100, 5), (0, 0)):
+            with self.subTest(global_remaining=global_remaining, eligible=eligible):
+                controller = RuntimeController(2, 8)
+                self.assertIsNone(self.completion_window(controller, remaining_pages=global_remaining,
+                                                        eligible_remaining_pages=eligible))
+                self.assertEqual(controller.workers, 2)
+        # The exact boundary suffices, and an already active trial is evaluated
+        # even when the rest of the input was completed in parallel.
+        for seconds, action in ((0.8, "accept"), (1.2, "rollback")):
+            with self.subTest(pending_action=action):
+                controller = RuntimeController(2, 8)
+                trial = self.completion_window(controller, remaining_pages=6, eligible_remaining_pages=6)
+                self.assertEqual(trial["action"], "experiment")
+                result = self.completion_window(controller, seconds, remaining_pages=0, eligible_remaining_pages=0)
+                self.assertEqual(result["action"], action)
+
+    def test_maximum_worker_setting_eventually_audits_lower_concurrency(self):
+        controller = RuntimeController(8, 8)
+        for _ in range(63):
+            self.assertIsNone(self.completion_window(controller))
+        audit = self.completion_window(controller)
+        self.assertEqual((audit["action"], audit["new_workers"]), ("experiment", 4))
+        self.assertIn("audit", audit["reason"])
+        rollback = self.completion_window(controller)
+        self.assertEqual((rollback["action"], rollback["new_workers"]), ("rollback", 8))
+        self.completion_window(controller)  # Settling window.
+        for _ in range(63):
+            self.assertIsNone(self.completion_window(controller))
+        self.assertEqual(self.completion_window(controller)["new_workers"], 4)
+
+    def test_manual_worker_pin_disables_long_running_retries_and_drift(self):
+        controller = RuntimeController(2, 8, manual=True)
+        for index in range(1000):
+            self.assertIsNone(self.completion_window(controller, 1 if index < 500 else 3))
+        self.assertEqual(controller.workers, 2)
+        self.assertEqual(controller.history, [])
+
+    def test_pool_configuration_generation_changes_only_with_admission_limit(self):
+        pool = AdaptiveDecodePool(3, 1)
+        try:
+            self.assertEqual(pool.configuration, (1, 0))
+            pool.set_workers(1)
+            self.assertEqual(pool.configuration, (1, 0))
+            pool.set_workers(3)
+            self.assertEqual(pool.configuration, (3, 1))
+            pool.set_workers(1)
+            self.assertEqual(pool.configuration, (1, 2))
+            with self.assertRaises(ValueError):
+                pool.set_workers(4)
+            self.assertEqual(pool.configuration, (1, 2))
+        finally:
+            pool.shutdown()
 
     def test_pool_gate_resizes_and_never_exceeds_admitted_concurrency(self):
         cancel = threading.Event()
