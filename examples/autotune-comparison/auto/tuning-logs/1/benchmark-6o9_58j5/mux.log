@@ -1,0 +1,23 @@
+Stream signature: {"codec_name": "av1", "profile": "Main", "width": 3840, "height": 2160, "pix_fmt": "yuv420p", "time_base": "1/30000", "r_frame_rate": "30/1", "color_range": "tv", "color_space": "bt709", "color_transfer": "bt709", "color_primaries": "bt709", "extradata_hash": "SHA256:b6ab88fae14b3f6b6352829fc42517fa190f3d1713409c59e50b4580d1b048c9"}
+Maximum decode delay: 0 frames
+Command: /usr/bin/ffmpeg -hide_banner -nostdin -nostats -loglevel info -n -f concat -safe 0 -i /tmp/tarvideo-autotune-auto-result/tuning-logs/1/benchmark-6o9_58j5/tarvideo-concat-no0igx5k/fragments.ffconcat -map 0:v:0 -an -sn -dn -c:v copy -bsf:v setts=pts=PTS:dts=(N-0)*1000:duration=1000 -video_track_timescale 30000 -movflags +faststart -f mp4 /tmp/tarvideo-autotune-auto-result/tuning-logs/1/benchmark-6o9_58j5/mux.partial.mp4
+Input #0, concat, from '/tmp/tarvideo-autotune-auto-result/tuning-logs/1/benchmark-6o9_58j5/tarvideo-concat-no0igx5k/fragments.ffconcat':
+  Duration: 00:00:00.80, start: 0.000000, bitrate: 0 kb/s
+  Stream #0:0(und): Video: av1 (libdav1d) (Main) (av01 / 0x31307661), yuv420p(tv, bt709, progressive), 3840x2160, 1496 kb/s, 30 fps, 30 tbr, 30k tbn
+      Metadata:
+        handler_name    : VideoHandler
+        vendor_id       : [0][0][0][0]
+        encoder         : Lavc61.19.101 libsvtav1
+Stream mapping:
+  Stream #0:0 -> #0:0 (copy)
+Output #0, mp4, to '/tmp/tarvideo-autotune-auto-result/tuning-logs/1/benchmark-6o9_58j5/mux.partial.mp4':
+  Metadata:
+    encoder         : Lavf61.7.103
+  Stream #0:0(und): Video: av1 (Main) (av01 / 0x31307661), yuv420p(tv, bt709, progressive), 3840x2160, q=2-31, 1496 kb/s, 30 fps, 30 tbr, 30k tbn
+      Metadata:
+        handler_name    : VideoHandler
+        vendor_id       : [0][0][0][0]
+        encoder         : Lavc61.19.101 libsvtav1
+[mp4 @ 0x557636d69e40] Starting second pass: moving the moov atom to the beginning of the file
+[out#0/mp4 @ 0x557636d6e700] video:146KiB audio:0KiB subtitle:0KiB other streams:0KiB global headers:0KiB muxing overhead: 0.629347%
+frame=   24 fps=0.0 q=-1.0 Lsize=     147KiB time=00:00:00.80 bitrate=1506.2kbits/s speed=1.7e+03x

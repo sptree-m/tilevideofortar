@@ -1,0 +1,531 @@
+{
+  "decode_workers": 1,
+  "encoder_threads": 3,
+  "encoder_workers": 1,
+  "pending_bytes": 536870912,
+  "cache_budget_bytes": 6580194508,
+  "cache_per_page_bytes": 3290097254,
+  "temp_dir": "/tmp/tarvideo-autotune-compare-cache",
+  "max_cached_pages": 2,
+  "notes": [
+    "cgroup CPU quota=4 CPUを適用しました（実効CPU数=4）。",
+    "空きRAMをcgroupメモリ残量でも制限しました。",
+    "GPU情報を取得できません。CPUエンコード候補を使用します: [Errno 2] No such file or directory: 'nvidia-smi'",
+    "メモリ配分は概算です。64MiB/decoder、encoder領域、RGBキャッシュ、待機JPEGを同じRAM予算内で計上しています。",
+    "完成チャンクは出力先/.chunksへ保存します。結合前の動画と最終MP4のため出力ディスクの空きが必要です。",
+    "明示されたtemp-dirを優先しました。計画段階ではディレクトリを作成しません。",
+    "指定一時領域の媒体は未判別です。HDD上なら入力とRGBキャッシュI/Oが競合し得ます。"
+  ],
+  "resources": {
+    "cpus": 4,
+    "available_memory_bytes": 16450486272,
+    "gpu_indices": [],
+    "gpu_names": [],
+    "notes": [
+      "cgroup CPU quota=4 CPUを適用しました（実効CPU数=4）。",
+      "空きRAMをcgroupメモリ残量でも制限しました。",
+      "GPU情報を取得できません。CPUエンコード候補を使用します: [Errno 2] No such file or directory: 'nvidia-smi'"
+    ],
+    "memory_budget_bytes": 16450486272,
+    "encoder_reserve_bytes": 268435456,
+    "process_reserve_bytes": 67108864,
+    "decode_worker_bytes": 67108864,
+    "cpu_encoder": true
+  },
+  "status": "verified",
+  "selected_encoders": [
+    {
+      "encoder": "svt-av1",
+      "fps": 30,
+      "quality": 34,
+      "preset": "10",
+      "maxrate": "6M",
+      "bufsize": "12M",
+      "bitrate": "4M",
+      "threads": 3,
+      "ffmpeg": "/usr/bin/ffmpeg",
+      "gpu": 0
+    }
+  ],
+  "input_readers": 1,
+  "read_order": "forward-physical-offset",
+  "read_mode": "seek",
+  "chunk_frames": 300,
+  "max_decode_workers": 4,
+  "dynamic_workers": true,
+  "mux_budget_bytes": 4294967296,
+  "startup_tuning": {
+    "mode": "auto",
+    "status": "complete",
+    "budget_seconds": 5.64,
+    "elapsed_seconds": 5.911107822000304,
+    "trials": [
+      {
+        "workers": 2,
+        "encoder_threads": 2,
+        "sessions_per_gpu": 1,
+        "success": true,
+        "error": null,
+        "log_directory": "tuning-logs/0",
+        "decode": {
+          "success": true,
+          "images": 1243,
+          "elapsed_seconds": 3.129667992000577,
+          "images_per_second": 397.16672924319914,
+          "timed_out": false,
+          "error": null
+        },
+        "encode": {
+          "success": true,
+          "elapsed_seconds": 2.9162297449993275,
+          "encoding_elapsed_seconds": 2.9162297449993275,
+          "total_elapsed_seconds": 3.122263377999843,
+          "frames": 24,
+          "frames_per_second": 8.229804267360812,
+          "startup_seconds": 0.2099206349994347,
+          "process_launch_seconds": 0.0004263239998181234,
+          "timed_out": false,
+          "cancelled": false,
+          "sessions_per_gpu": 1,
+          "jobs": [
+            {
+              "gpu": 0,
+              "session": 0,
+              "encoder": "svt-av1",
+              "success": true,
+              "frames": 24,
+              "submitted_frames": 24,
+              "elapsed_seconds": 2.914555948999805,
+              "startup_seconds": 0.2099206349994347,
+              "process_launch_seconds": 0.0004263239998181234,
+              "timed_out": false,
+              "error": null
+            }
+          ],
+          "error": null,
+          "mux_success": true,
+          "mux_timed_out": false,
+          "mux_seconds": 0.20505200899970077,
+          "mux_bytes": 150657,
+          "mux_bytes_per_second": 734725.7933972246,
+          "mux_skipped_reason": null
+        },
+        "chunk_model_candidates": [
+          {
+            "chunk_frames": 60,
+            "predicted_encode_seconds": 26.436856205413395
+          },
+          {
+            "chunk_frames": 120,
+            "predicted_encode_seconds": 26.017014935414526
+          },
+          {
+            "chunk_frames": 300,
+            "predicted_encode_seconds": 25.80709430041509
+          },
+          {
+            "chunk_frames": 900,
+            "predicted_encode_seconds": 25.80709430041509
+          }
+        ],
+        "chunk_frames": 300,
+        "predicted_conversion_seconds": 26.012146309414792,
+        "predicted_total_seconds": 31.923250516414672,
+        "predicted_command_total_seconds": 33.551715719414574
+      },
+      {
+        "workers": 1,
+        "encoder_threads": 3,
+        "sessions_per_gpu": 1,
+        "success": true,
+        "error": null,
+        "log_directory": "tuning-logs/1",
+        "decode": {
+          "success": true,
+          "images": 395,
+          "elapsed_seconds": 1.882807385999513,
+          "images_per_second": 209.7931009497868,
+          "timed_out": false,
+          "error": null
+        },
+        "encode": {
+          "success": true,
+          "elapsed_seconds": 1.6718851440000435,
+          "encoding_elapsed_seconds": 1.6718851440000435,
+          "total_elapsed_seconds": 1.8782338909995815,
+          "frames": 24,
+          "frames_per_second": 14.355053088502936,
+          "startup_seconds": 0.09414417799962393,
+          "process_launch_seconds": 0.0004215480003040284,
+          "timed_out": false,
+          "cancelled": false,
+          "sessions_per_gpu": 1,
+          "jobs": [
+            {
+              "gpu": 0,
+              "session": 0,
+              "encoder": "svt-av1",
+              "success": true,
+              "frames": 24,
+              "submitted_frames": 24,
+              "elapsed_seconds": 1.6713015469995298,
+              "startup_seconds": 0.09414417799962393,
+              "process_launch_seconds": 0.0004215480003040284,
+              "timed_out": false,
+              "error": null
+            }
+          ],
+          "error": null,
+          "mux_success": true,
+          "mux_timed_out": false,
+          "mux_seconds": 0.20502855599988834,
+          "mux_bytes": 150657,
+          "mux_bytes_per_second": 734809.8379041505,
+          "mux_skipped_reason": null
+        },
+        "chunk_model_candidates": [
+          {
+            "chunk_frames": 60,
+            "predicted_encode_seconds": 15.299376682085798
+          },
+          {
+            "chunk_frames": 120,
+            "predicted_encode_seconds": 15.11108832608655
+          },
+          {
+            "chunk_frames": 300,
+            "predicted_encode_seconds": 15.016944148086926
+          },
+          {
+            "chunk_frames": 900,
+            "predicted_encode_seconds": 15.016944148086926
+          }
+        ],
+        "chunk_frames": 300,
+        "predicted_conversion_seconds": 15.221972704086815,
+        "predicted_total_seconds": 21.133076911086697,
+        "predicted_command_total_seconds": 22.761542114086602
+      },
+      {
+        "workers": 4,
+        "encoder_threads": 1,
+        "sessions_per_gpu": 1,
+        "success": false,
+        "error": "試験を中断しました",
+        "log_directory": "tuning-logs/2",
+        "decode": {
+          "success": false,
+          "images": 277,
+          "elapsed_seconds": 0.5148643570000786,
+          "images_per_second": 0,
+          "timed_out": true,
+          "error": null
+        },
+        "encode": {
+          "success": false,
+          "elapsed_seconds": 0.7424804729998868,
+          "encoding_elapsed_seconds": 0.7424804729998868,
+          "total_elapsed_seconds": 0.779383498000243,
+          "frames": 0,
+          "frames_per_second": 0.0,
+          "startup_seconds": 0.0,
+          "process_launch_seconds": 0.0,
+          "timed_out": true,
+          "cancelled": true,
+          "sessions_per_gpu": 1,
+          "jobs": [
+            {
+              "gpu": 0,
+              "session": 0,
+              "encoder": "svt-av1",
+              "success": false,
+              "frames": 0,
+              "submitted_frames": 14,
+              "elapsed_seconds": 0.7399924059991463,
+              "startup_seconds": 0.12399288199958391,
+              "process_launch_seconds": 0.00046810799995000707,
+              "timed_out": true,
+              "error": "FFmpegへのフレーム転送に失敗しました: /tmp/tarvideo-autotune-auto-result/tuning-logs/2/benchmark-tzt2f0zc/job_000.log\nn -nostats -loglevel info -n -f rawvideo -pixel_format rgb24 -video_size 3840x2160 -framerate 30 -i pipe:0 -vf scale=in_range=pc:out_range=tv:out_color_matrix=bt709,format=yuv420p,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709 -filter_threads 1 -threads 1 -an -sn -dn -pix_fmt yuv420p -color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv -g 60 -maxrate 6M -bufsize 12M -c:v libsvtav1 -preset 10 -crf 34 -b:v 0 -svtav1-params lp=1:color-primaries=1:transfer-characteristics=1:matrix-coefficients=1:color-range=0 -video_track_timescale 30000 -movflags +faststart -f mp4 /tmp/tarvideo-autotune-auto-result/tuning-logs/2/benchmark-tzt2f0zc/job_000.partial.mp4\nInput #0, rawvideo, from 'pipe:0':\n  Duration: N/A, start: 0.000000, bitrate: 5971968 kb/s\n  Stream #0:0: Video: rawvideo (RGB[24] / 0x18424752), rgb24, 3840x2160, 5971968 kb/s, 30 tbr, 30 tbn\nStream mapping:\n  Stream #0:0 -> #0:0 (rawvideo (native) -> av1 (libsvtav1))\nSvt[info]: -------------------------------------------\nSvt[info]: SVT [version]:\tSVT-AV1 Encoder Lib v2.3.0\nSvt[info]: SVT [build]  :\tGCC 14.2.0\t 64 bit\nSvt[info]: -------------------------------------------\nSvt[warn]: logical_processors will be deprecated in v3.0. Use level_of_parallelism instead. Input mapped to level_of_parallelism.\nSvt[info]: Level of Parallelism: 1\nSvt[info]: Number of PPCS 42\nSvt[info]: [asm level on system : up to avx512]\nSvt[info]: [asm level selected : up to avx512]\nSvt[info]: -------------------------------------------\nSvt[info]: SVT [config]: main profile\ttier (auto)\tlevel (auto)\nSvt[info]: SVT [config]: width / height / fps numerator / fps denominator \t\t: 3840 / 2160 / 30 / 1\nSvt[info]: SVT [config]: bit-depth / color format \t\t\t\t\t: 8 / YUV420\nSvt[info]: SVT [config]: preset / tune / pred struct \t\t\t\t\t: 10 / PSNR / random access\nSvt[info]: SVT [config]: gop size / mini-gop size / key-frame type \t\t\t: 60 / 16 / key frame\nSvt[info]: SVT [config]: BRC mode / rate factor / max bitrate (kbps)\t\t\t: capped CRF / 34 / 6000\nSvt[info]: SVT [config]: AQ mode / variance boost \t\t\t\t\t: 2 / 0\nSvt[info]: -------------------------------------------\n[rawvideo @ 0x5622fcb4fa00] Packet corrupt (stream = 0, dts = 14).\n[in#0/rawvideo @ 0x5622fcb4f740] corrupt input packet in stream 0\n[in#0/rawvideo @ 0x5622fcb4f740] Error during demuxing: Immediate exit requested\n[out#0/mp4 @ 0x5622fcb62180] Could not write header (incorrect codec parameters ?): Immediate exit requested\n[vf#0:0 @ 0x5622fcb63800] Error sending frames to consumers: Immediate exit requested\n[vf#0:0 @ 0x5622fcb63800] Task finished with error code: -1414092869 (Immediate exit requested)\n[vf#0:0 @ 0x5622fcb63800] Terminating thread with return code -1414092869 (Immediate exit requested)\n[out#0/mp4 @ 0x5622fcb62180] Nothing was written into output file, because at least one of its streams received no packets.\nframe=    0 fps=0.0 q=0.0 Lsize=       0KiB time=N/A bitrate=N/A speed=N/A    \nExiting normally, received signal 15.\n"
+            }
+          ],
+          "error": "試験を中断しました",
+          "mux_success": false,
+          "mux_timed_out": false,
+          "mux_seconds": null,
+          "mux_bytes": 0,
+          "mux_bytes_per_second": null,
+          "mux_skipped_reason": "エンコード試験が未完了のため結合を省略しました"
+        }
+      }
+    ],
+    "sample": {
+      "status": "sampled",
+      "reason": "image_limit",
+      "cache_state": "uncontrolled",
+      "elapsed_seconds": 0.018812710999554838,
+      "header_seconds": 0.0034248740048496984,
+      "read_seconds": 0.013344363999749476,
+      "header_count": 151,
+      "header_reads": 151,
+      "read_bytes": 2806054,
+      "payload_bytes": 2728592,
+      "payload_read_bytes": 2728592,
+      "scan_bytes": 25899049,
+      "images": 16,
+      "archives_examined": 1,
+      "archives_completed": 0,
+      "target_images_seen": 151,
+      "target_jpegs_seen": 151,
+      "estimated_target_images_per_archive": null,
+      "count_complete": false,
+      "limits": {
+        "payload_bytes": 33554432,
+        "images": 16,
+        "headers": 8192,
+        "scan_bytes": 17179869184
+      },
+      "diagnostics": [],
+      "region_header_offsets": [
+        [
+          0,
+          171520,
+          343040,
+          514560,
+          686080,
+          857600,
+          1029120,
+          1200640,
+          1372160,
+          1543680,
+          1715200,
+          1886720,
+          2058240,
+          2229760,
+          2401280,
+          2572800,
+          2744320,
+          2915840,
+          3087360,
+          3258880,
+          3430400,
+          3601920,
+          3773440,
+          3944960,
+          4116480,
+          4288000,
+          4459520,
+          4631040,
+          4802560,
+          4974080,
+          5145600,
+          5317120,
+          5488640,
+          5660160,
+          5831680,
+          6003200,
+          6174720,
+          6346240,
+          6517760,
+          6689280,
+          6860800,
+          7032320,
+          7203840,
+          7375360,
+          7546880,
+          7718400,
+          7889920,
+          8061440,
+          8232960
+        ],
+        [
+          8404480,
+          8576000,
+          8747520,
+          8919040,
+          9090560,
+          9262080,
+          9433600,
+          9605120,
+          9776640,
+          9948160,
+          10119680,
+          10291200,
+          10462720,
+          10634240,
+          10805760,
+          10977280,
+          11148800,
+          11320320,
+          11491840,
+          11663360,
+          11834880,
+          12006400,
+          12177920,
+          12349440,
+          12520960,
+          12692480,
+          12864000,
+          13035520,
+          13207040,
+          13378560,
+          13550080,
+          13721600,
+          13893120,
+          14064640,
+          14236160,
+          14407680,
+          14579200,
+          14750720,
+          14922240,
+          15093760,
+          15265280,
+          15436800,
+          15608320,
+          15779840,
+          15951360,
+          16122880,
+          16294400,
+          16465920,
+          16637440
+        ]
+      ],
+      "valid_jpegs": 16,
+      "unique_jpegs": 1,
+      "tile_reuse": true,
+      "representative_states": 2,
+      "repeat": 15,
+      "representative_frames_lazy": true,
+      "representative_state_cache_limit": 2
+    },
+    "input_cache_state": "uncontrolled",
+    "read_trials": [
+      {
+        "mode": "seek",
+        "region": 0,
+        "status": "success",
+        "elapsed_seconds": 0.00017270199987251544,
+        "bytes": 25088,
+        "header_reads": 49,
+        "cache_state": "uncontrolled",
+        "error": null
+      },
+      {
+        "mode": "sequential",
+        "region": 0,
+        "status": "success",
+        "elapsed_seconds": 0.009501063999778125,
+        "bytes": 8233472,
+        "header_reads": 49,
+        "cache_state": "uncontrolled",
+        "error": null
+      },
+      {
+        "mode": "sequential",
+        "region": 1,
+        "status": "success",
+        "elapsed_seconds": 0.007289930999831995,
+        "bytes": 8233472,
+        "header_reads": 49,
+        "cache_state": "uncontrolled",
+        "error": null
+      },
+      {
+        "mode": "seek",
+        "region": 1,
+        "status": "success",
+        "elapsed_seconds": 0.00011581499984458787,
+        "bytes": 25088,
+        "header_reads": 49,
+        "cache_state": "uncontrolled",
+        "error": null
+      }
+    ],
+    "selected": {
+      "decode_workers": 1,
+      "encoder_threads": 3,
+      "sessions_per_gpu": 1,
+      "chunk_frames": 300,
+      "read_mode": "seek"
+    },
+    "reason": "lowest predicted total completion time among successful safe trials",
+    "read_benchmark": {
+      "selected_mode": "seek",
+      "chosen_mode": "seek",
+      "reason": "seek_default_below_15_percent_improvement",
+      "cache_state": "uncontrolled",
+      "trials": [
+        {
+          "mode": "seek",
+          "region": 0,
+          "status": "success",
+          "elapsed_seconds": 0.00017270199987251544,
+          "bytes": 25088,
+          "header_reads": 49,
+          "cache_state": "uncontrolled",
+          "error": null
+        },
+        {
+          "mode": "sequential",
+          "region": 0,
+          "status": "success",
+          "elapsed_seconds": 0.009501063999778125,
+          "bytes": 8233472,
+          "header_reads": 49,
+          "cache_state": "uncontrolled",
+          "error": null
+        },
+        {
+          "mode": "sequential",
+          "region": 1,
+          "status": "success",
+          "elapsed_seconds": 0.007289930999831995,
+          "bytes": 8233472,
+          "header_reads": 49,
+          "cache_state": "uncontrolled",
+          "error": null
+        },
+        {
+          "mode": "seek",
+          "region": 1,
+          "status": "success",
+          "elapsed_seconds": 0.00011581499984458787,
+          "bytes": 25088,
+          "header_reads": 49,
+          "cache_state": "uncontrolled",
+          "error": null
+        }
+      ],
+      "elapsed_seconds": 0.01712921699981962,
+      "byte_limit": 33554432,
+      "chosen_from_trials": true,
+      "trial_order": "alternated_by_disjoint_region",
+      "relative_improvement": -57.19759326512485,
+      "paired_regions": 2,
+      "read_bytes": 16517120
+    },
+    "read_selection": {
+      "reason": "seek_default_below_15_percent_improvement",
+      "chosen_from_trials": true
+    },
+    "estimated_work": {
+      "selected_images": 709.7,
+      "output_frames": 226.5,
+      "pages": 1,
+      "estimated_target_images_per_archive": 151
+    },
+    "io_model": {
+      "header_time_factor": 1.0,
+      "selected_payload_read_time_factor": 1.0,
+      "assumption": "bounded same-header-workload ratio extrapolated to input; not a cold-HDD guarantee"
+    },
+    "log_directory": "tuning-logs",
+    "chunk_selection": "measured startup/frame rates with scheduling model; chunk lengths are not all independently encoded",
+    "capability_probe_seconds": 1.621443287999682,
+    "command_startup_seconds": 7.539569409999785,
+    "predicted_command_total_seconds": 22.761542114086602
+  },
+  "input_storage": "hdd-assumed",
+  "jpeg_pixels_hint": 8000000,
+  "encoded_chunk_dir": "/tmp/tarvideo-autotune-auto-result/.chunks",
+  "runtime_tuning": []
+}

@@ -1,0 +1,35 @@
+Command: /usr/bin/ffmpeg -hide_banner -nostdin -nostats -loglevel info -n -f rawvideo -pixel_format rgb24 -video_size 3840x2160 -framerate 30 -i pipe:0 -vf scale=in_range=pc:out_range=tv:out_color_matrix=bt709,format=yuv420p,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709 -filter_threads 3 -threads 3 -an -sn -dn -pix_fmt yuv420p -color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv -g 60 -maxrate 6M -bufsize 12M -c:v libsvtav1 -preset 10 -crf 34 -b:v 0 -svtav1-params lp=3:color-primaries=1:transfer-characteristics=1:matrix-coefficients=1:color-range=0 -video_track_timescale 30000 -movflags +faststart -f mp4 /tmp/tarvideo-autotune-auto-result/tuning-logs/1/benchmark-6o9_58j5/job_000.partial.mp4
+Input #0, rawvideo, from 'pipe:0':
+  Duration: N/A, start: 0.000000, bitrate: 5971968 kb/s
+  Stream #0:0: Video: rawvideo (RGB[24] / 0x18424752), rgb24, 3840x2160, 5971968 kb/s, 30 tbr, 30 tbn
+Stream mapping:
+  Stream #0:0 -> #0:0 (rawvideo (native) -> av1 (libsvtav1))
+Svt[info]: -------------------------------------------
+Svt[info]: SVT [version]:	SVT-AV1 Encoder Lib v2.3.0
+Svt[info]: SVT [build]  :	GCC 14.2.0	 64 bit
+Svt[info]: -------------------------------------------
+Svt[warn]: logical_processors will be deprecated in v3.0. Use level_of_parallelism instead. Input mapped to level_of_parallelism.
+Svt[info]: Level of Parallelism: 3
+Svt[info]: Number of PPCS 42
+Svt[info]: [asm level on system : up to avx512]
+Svt[info]: [asm level selected : up to avx512]
+Svt[info]: -------------------------------------------
+Svt[info]: SVT [config]: main profile	tier (auto)	level (auto)
+Svt[info]: SVT [config]: width / height / fps numerator / fps denominator 		: 3840 / 2160 / 30 / 1
+Svt[info]: SVT [config]: bit-depth / color format 					: 8 / YUV420
+Svt[info]: SVT [config]: preset / tune / pred struct 					: 10 / PSNR / random access
+Svt[info]: SVT [config]: gop size / mini-gop size / key-frame type 			: 60 / 16 / key frame
+Svt[info]: SVT [config]: BRC mode / rate factor / max bitrate (kbps)			: capped CRF / 34 / 6000
+Svt[info]: SVT [config]: AQ mode / variance boost 					: 2 / 0
+Svt[info]: -------------------------------------------
+Output #0, mp4, to '/tmp/tarvideo-autotune-auto-result/tuning-logs/1/benchmark-6o9_58j5/job_000.partial.mp4':
+  Metadata:
+    encoder         : Lavf61.7.103
+  Stream #0:0: Video: av1 (av01 / 0x31307661), yuv420p(tv, bt709, progressive), 3840x2160, q=2-31, 30 fps, 30k tbn
+      Metadata:
+        encoder         : Lavc61.19.101 libsvtav1
+      Side data:
+        cpb: bitrate max/min/avg: 6000000/0/0 buffer size: 12000000 vbv_delay: N/A
+[mp4 @ 0x5634149742c0] Starting second pass: moving the moov atom to the beginning of the file
+[out#0/mp4 @ 0x563414974180] video:146KiB audio:0KiB subtitle:0KiB other streams:0KiB global headers:0KiB muxing overhead: 0.621130%
+frame=   24 fps= 16 q=34.0 Lsize=     147KiB time=00:00:00.76 bitrate=1572.1kbits/s speed=0.515x
