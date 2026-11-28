@@ -349,6 +349,8 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(failures, [])
         self.assertEqual(finished, [2, 1])
         self.assertEqual(concatenated, [["1", "2"]])
+        self.assertGreaterEqual(manifest["scheduler"]["peak_temporary_video_bytes"], 5,
+                                "completed chunk bytes and the actual mux copy must be recorded before cleanup")
         self.assertEqual(manifest["totals"]["output_frames"], 4)
         self.assertEqual(len(manifest["pages"][0]["clips"][0]["intervals"]), 1,
                          "internal chunk boundaries must not duplicate public seek intervals")

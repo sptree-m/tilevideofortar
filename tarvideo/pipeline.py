@@ -380,6 +380,8 @@ def run_pipeline(paths, args, configs, strategy, manifest, logger, checkpoint=la
             segment.elapsed_seconds = elapsed
             segment.encoder_gpu = configs[slot].gpu if configs[slot].encoder.endswith('nvenc') else None
             segment.size_bytes = file_size(segment.path)
+            manifest['scheduler']['peak_temporary_video_bytes'] = max(
+                manifest['scheduler']['peak_temporary_video_bytes'], scratch_bytes())
             lease['remaining'] -= 1
             lease['page']['compose_pipe_encode_seconds'] += elapsed
             if segment.encoder_gpu is not None:
@@ -403,6 +405,8 @@ def run_pipeline(paths, args, configs, strategy, manifest, logger, checkpoint=la
     def accept_mux(number, result):
         nonlocal mux_seconds_per_frame
         size, elapsed = result
+        manifest['scheduler']['peak_temporary_video_bytes'] = max(
+            manifest['scheduler']['peak_temporary_video_bytes'], scratch_bytes() + size)
         part = manifest['parts'][number - 1]
         part.update(status='complete', frames=part['planned_frames'],
                     duration_seconds=part['planned_frames'] / args.output_fps,
@@ -453,6 +457,8 @@ def run_pipeline(paths, args, configs, strategy, manifest, logger, checkpoint=la
             part['status'] = 'muxing'
             future = muxer.submit(mux_part, number)
             mux_pending[future] = (number, size)
+            manifest['scheduler']['peak_temporary_video_bytes'] = max(
+                manifest['scheduler']['peak_temporary_video_bytes'], scratch_bytes())
 
     def pressure():
         used = scratch_bytes()
