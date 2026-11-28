@@ -2,6 +2,8 @@
 
 配布形式とLinux x86_64の互換性・同梱範囲・事前検査は [RELEASE.md](RELEASE.md) に定める。
 
+NVIDIAドライバーの世代差への対応は [PERFORMANCE.md](PERFORMANCE.md) の「NVENC API世代の自動選択」に定める。異なるNVENC APIでビルドした同じFFmpegを同梱し、互換性試験と有限の性能試験を通した一組を選ぶ。利用者のドライバーを書き換えず、GPUが使えない環境ではCPUへ戻す。
+
 ## 1. 目的と基本方針
 
 アノテーション投入前の画像データを、tarを個別に展開せず、誰でも動画プレイヤーで一覧確認できるようにする。実装前に本仕様をレビューし、その指摘と対応をREVIEW.mdに記録する。Ubuntuの多コアCPU・RTX A6000×2・HDD上の8MP JPEGを想定する性能改修も、[PERFORMANCE.md](PERFORMANCE.md)・[AUTOTUNE.md](AUTOTUNE.md)の設計→レビュー→実装の順で進める。
