@@ -1,0 +1,8 @@
+# Python 3.12 on Linux x86_64. Install wheels, never host-specific source builds.
+PyInstaller==6.17.0
+pyinstaller-hooks-contrib==2026.10
+altgraph==0.17.5
+packaging==26.4
+setuptools==84.2.1
+numpy==2.3.5
+Pillow==12.0.0

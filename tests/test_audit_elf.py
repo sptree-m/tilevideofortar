@@ -148,6 +148,30 @@ class AuditTests(unittest.TestCase):
         self.assertFalse(report["abi_compatible"])
         self.assertEqual(len([error for error in report["errors"] if "forbidden" in error]), 3)
 
+    def test_glibc_mvec_is_allowed_from_system_but_forbidden_in_bundle(self):
+        self.binary("module.so")
+        descriptions = {"module.so": metadata(needs={"libmvec.so.1": ["GLIBC_2.22"]})}
+        libraries = {"module.so": {"libmvec.so.1": "/lib/x86_64-linux-gnu/libmvec.so.1"}}
+        with self.tools(descriptions, libraries):
+            report = audit.audit_bundle(self.root)
+        self.assertTrue(report["abi_compatible"], report["errors"])
+        self.assertEqual(report["records"][0]["host_library_map"]["libmvec.so.1"],
+                         "/lib/x86_64-linux-gnu/libmvec.so.1")
+        self.binary("_internal/libmvec.so.1")
+        descriptions["_internal/libmvec.so.1"] = metadata(needs={"libc.so.6": ["GLIBC_2.17"]})
+        with self.tools(descriptions, libraries):
+            report = audit.audit_bundle(self.root)
+        self.assertFalse(report["abi_compatible"])
+        self.assertTrue(any("libmvec.so.1" in error and "forbidden" in error for error in report["errors"]))
+
+    def test_glibc_private_is_rejected_even_when_resolved_by_a_system_library(self):
+        self.binary("module.so")
+        description = metadata(needs={"libc.so.6": ["GLIBC_2.17", "GLIBC_PRIVATE"]})
+        with self.tools({"module.so": description}):
+            report = audit.audit_bundle(self.root)
+        self.assertFalse(report["abi_compatible"])
+        self.assertTrue(any("GLIBC_PRIVATE" in error for error in report["errors"]))
+
     def test_higher_cpp_abi_requires_a_compatible_bundled_provider(self):
         consumer = self.binary("_internal/module.so")
         provider = self.binary("_internal/libstdc++.so.6")

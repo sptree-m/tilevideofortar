@@ -8,9 +8,9 @@ Python 3.12、NumPy、Pillowと必要なネイティブ依存をPyInstallerのon
 
 ローカル配布ビルドは `--system-cxx` を使い、glibc 2.35以上・`libstdc++6`・`libgcc-s1` をUbuntu標準のOSランタイムとして利用する。ビルドホストのlibstdc++/libgccを同梱して新しいglibc依存を持ち込まない。通常のUbuntuワークステーションには存在するが、最小構成のOSで欠落している場合は標準ランタイムが必要となる。これはGPU利用時に追加で必要なNVIDIAドライバーとは別の前提である。
 
-同じLinux x86_64ビルドのFFmpeg・ffprobeを、実行ファイルと同じ階層の `bin/ffmpeg`、`bin/ffprobe` に同梱する。frozen実行時の既定はこの組で、作業ディレクトリやシステムPATHに依存させない。`--ffmpeg` の明示値は同梱版より優先し、独自ビルドを使う場合も対応するffprobeと、選択コーデック・MP4・concat・色設定・setts・SVT-AV1のcapped CRF等の必要機能を実試験で確認する。
+FFmpeg 7.1.5の原ソースから作る同じLinux x86_64ビルドのFFmpeg・ffprobeを、実行ファイルと同じ階層の `bin/ffmpeg`、`bin/ffprobe` に同梱する。対応ソースを確認できない事前ビルドの流用は行わない。frozen実行時の既定はこの組で、作業ディレクトリやシステムPATHに依存させない。`--ffmpeg` の明示値は同梱版より優先し、独自ビルドを使う場合も対応するffprobeと、選択コーデック・MP4・concat・色設定・setts・SVT-AV1のcapped CRF等の必要機能を実試験で確認する。
 
-GPU用のNVIDIAドライバーは対象機のものを使い、同梱しない。CUDA Pythonパッケージは不要。A6000はAV1エンコード非対応のためHEVC NVENCの採用が正常で、同梱FFmpegのNVENC利用可否を対象機で実試験する。GPUが使えることとCPUのSVT-AV1 fallbackが使えることを別々に確認する。
+GPU用のNVIDIAドライバーは対象機のものを使い、同梱しない。CUDA Pythonパッケージは不要。nv-codec-headers 12.1.14.0のREADMEが示すLinux最小ドライバーは530.41.03。A6000はAV1エンコード非対応のためHEVC NVENCの採用が正常で、同梱FFmpegのNVENC利用可否を対象機で実試験する。GPU実機では未確認のため、ドライバー番号だけで動作済みとはせず、`--check-env` の結果を最終判断に使う。GPUが使えることとCPUのSVT-AV1 fallbackが使えることを別々に確認する。
 
 日本語フォントを同梱し、明示 `--font` がなければ配布フォルダ内のフォントを既定として使う。実行場所・インストール先に依存しない相対配置とする。FFmpeg・ffprobeを含む同梱ソフトウェアのバージョン・ビルド識別情報・第三者ライセンス・対応する上流ソースの取得案内を `RELEASE.json`、`THIRD_PARTY_NOTICES`、`licenses/` に記録・同梱する。本体のライセンス条件をこのパッケージ作成で変更しない。
 
@@ -24,8 +24,30 @@ PyInstallerが変更するライブラリ探索環境を子プロセスへその
 
 ## ビルドと検証
 
+動画ツールはFFmpeg 7.1.5、SVT-AV1 v2.3.0、x264、libdav1d、nv-codec-headers 12.1.14.0の5原ソースを使い、取得元commitとアーカイブSHA256を固定する。Zig 0.14.1でglibc 2.28をターゲットにビルドし、CPUの最低命令セットはSSE2を基準にする。コーデック内部の実行時SIMD選択は維持し、利用できるCPU機能に応じた最適化を使う。配布対象OSはUbuntu 22.04 / 24.04・glibc 2.35以上のままとする。
+
+同梱FFmpegはローカルfile/pipe、MP4・concat・rawvideo、AV1・HEVC・H264と本ソフトに必要な色変換・setts等へ絞る。一般用途のネットワーク機能等は収録しない。対応する原ソース5アーカイブ、ライセンス、ビルドスクリプト、実行したビルドコマンドを `vendor/ffmpeg/sources/` に同梱し、バイナリの出自・構成・取得元commit・SHA256を `RELEASE.json` に記録する。
+
 ビルド用依存を固定し、クリーンなソースから作成する。配布物に版、ソースcommit、同梱依存一覧、ビルド環境、FFmpeg/ffprobeのビルド識別情報・取得元・チェックサム、ELF ABI検査結果を記録し、配布物のSHA256チェックサムを生成する。実入力・認証情報・開発用仮想環境・テスト用データを混入させない。
 
-ホストOSの版だけで互換性を判断せず、bootloader・libpython・拡張モジュール・FFmpeg/ffprobeを含む同梱依存の全ELFを検査する。x86_64とGLIBC 2.35以下を目標条件とし、glibc自体は同梱しない。最終的にはUbuntu 22.04 / 24.04のクリーン環境で、システムFFmpeg・Pythonの準備なしに起動・小さなJPEG tarからの実動画生成と結合を確認する。実行環境が得られない場合はABI検査とホスト実行の範囲を明記し、Ubuntu実動確認済みとは表示しない。
+ホストOSの版だけで互換性を判断せず、bootloader・libpython・拡張モジュール・FFmpeg/ffprobeを含む同梱依存の全ELFを検査する。x86_64と要求GLIBC 2.35以下を目標条件とし、GLIBC_PRIVATEへの依存も検査する。glibc自体は同梱しない。最終的にはUbuntu 22.04 / 24.04のクリーン環境で、システムFFmpeg・Pythonの準備なしに起動・小さなJPEG tarからの実動画生成と結合を確認する。実行環境が得られない場合はABI検査とホスト実行の範囲を明記し、Ubuntu実動確認済みとは表示しない。
 
 バイナリの `--help` だけでは合格とせず、既定が同梱 `bin` の組を使うこと、`--ffmpeg` の明示値が優先されること、日本語や空白を含む展開先・別の作業ディレクトリ・読み取り専用のインストール先からも動くことを確認する。GPU実機の試験ができない場合はCPU試験と区別する。通常のソース版の回帰試験も実行する。
+
+## 開発者向けの再ビルド
+
+Linux x86_64、Python 3.12、GNU make/binutils、pkg-config、NASM 2.15以上、日本語Notoフォントを使う。`packaging/requirements-media-build.txt` でPyInstallerとビルド用ツールを固定する。`source-lock.json` のソースcommitとSHA256に一致しないアーカイブは使用しない。
+
+```sh
+python3.12 -m venv build/release-venv
+build/release-venv/bin/python -m pip install --only-binary=:all: -r packaging/requirements-media-build.txt
+build/release-venv/bin/python packaging/build_ffmpeg.py --jobs 4
+build/release-venv/bin/python packaging/build_linux.py \
+  --ffmpeg-root build/vendor-ffmpeg-clean/vendor \
+  --vendor-manifest build/vendor-ffmpeg-clean/vendor/vendor-manifest.json \
+  --system-cxx
+```
+
+ソース取得にはGitHub CLIも利用する。取得済みソースを `build/vendor-ffmpeg-clean/downloads/` へ置く場合は、FFmpegビルドに `--offline` を指定できる。最終パッケージはクリーンなcommitの一時snapshotから作り、同じcommitのソースを収録する。ABI監査・同梱版の環境検査・実動画smokeに成功してから `dist/` にアーカイブとSHA256を生成する。既存の同名出力は上書きしない。
+
+GitHub Actionsの `Linux x86_64 release package` は手動実行でビルドし、その同じ配布アーカイブをUbuntu 22.04 / 24.04で検証する。実行済みかどうかと結果は、個別リリースの検証記録を参照する。

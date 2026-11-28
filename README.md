@@ -6,6 +6,12 @@
 
 全体構成・並列処理・自動調整を図で知りたい方は、[図解ガイド](docs/ARCHITECTURE.md) を参照してください。[6ページのPDF](docs/architecture/tilevideofortar-guide.pdf) も配布・説明用に利用できます。
 
+## Linux x86_64の配布パッケージ
+
+Ubuntu 22.04 / 24.04のIntel・AMD x64向けに、Python・NumPy・Pillow・日本語フォント・FFmpeg／ffprobeを同梱する形式を用意しています。[Releases](https://github.com/sptree-m/tilevideofortar/releases) のパッケージを展開し、`./tilevideofortar --check-env --json` で確認してから実行します。PythonやFFmpegの別途セットアップは不要です。OS標準ランタイムと、GPU利用時のNVIDIAドライバーは必要です。
+
+展開と実行は [配布版の使い方](packaging/README_ja.md)、ビルド・互換性・同梱範囲は [RELEASE.md](docs/RELEASE.md) を参照してください。以下はソース版をセットアップする手順です。
+
 ## セットアップ
 
 Linux / Python 3.10以上。FFmpegと日本語対応フォントを別途用意してください。GPU利用にはNVENC対応FFmpegとNVIDIAドライバーが必要です。検証環境はFFmpeg 7.1.5 / SVT-AV1 2.3.0 / Python 3.12です。CPUでAV1を使う場合はcapped CRF対応のFFmpeg/SVT-AV1が必要です。起動時の実エンコード試験で利用できる構成を確認します。

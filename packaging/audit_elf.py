@@ -23,12 +23,12 @@ SPECIAL_CPP_VERSIONS = {"CXXABI_TM_1", "CXXABI_FLOAT128"}
 VERSION_NAME = re.compile(r"\b(?:GLIBCXX|GLIBC|CXXABI)_[A-Za-z0-9_.]+\b")
 NUMERIC_VERSION = re.compile(r"^(GLIBCXX|GLIBC|CXXABI)_(\d+(?:\.\d+)*)$")
 GLIBC_FILES = re.compile(
-    r"^(?:lib(?:c|m|pthread|dl|rt|util|anl|resolv|nss_[^.]+)"
+    r"^(?:lib(?:c|m|mvec|pthread|dl|rt|util|anl|resolv|nss_[^.]+)"
     r"(?:\.so(?:\.\d+)*|-\d[\d.]*\.so)|ld(?:-linux[^/]*|-[\d.]+\.so|\.so(?:\.\d+)*)|ld-musl[^/]*)$"
 )
 NVIDIA_FILES = re.compile(r"^lib(?:cuda(?:rt)?|nvidia[^/]*|nvcuvid|nvrtc[^/]*|cublas[^/]*|cudnn[^/]*|cufft[^/]*|cusolver[^/]*|cusparse[^/]*)(?:\.so.*)?$")
 SYSTEM_EXTERNAL = re.compile(
-    r"^(?:lib(?:c|m|pthread|dl|rt|util|anl|resolv|nss_[^.]+)\.so(?:\.\d+)*|"
+    r"^(?:lib(?:c|m|mvec|pthread|dl|rt|util|anl|resolv|nss_[^.]+)\.so(?:\.\d+)*|"
     r"ld-linux[^/]*|libgcc_s\.so\.1|libstdc\+\+\.so\.6)$"
 )
 NOTE = ("Static ELF ABI inspection and host dependency resolution only; this is not "

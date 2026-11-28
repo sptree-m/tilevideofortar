@@ -1,0 +1,6 @@
+-r requirements-build.txt
+# Build tools only; not included in the application runtime.
+ziglang==0.14.1
+cmake==3.31.6
+meson==1.9.1
+ninja==1.13.0

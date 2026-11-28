@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Build a clean-source, onedir Linux x86_64 release with bundled FFmpeg.
+
+Install requirements-build.txt into an isolated Python 3.12 environment first.
+The vendor directory is produced from pinned sources by build_ffmpeg.py.
+This script does not download or install system packages.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import gzip
+import hashlib
+from importlib import metadata
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+import sysconfig
+import tarfile
+import tempfile
+import time
+
+
+REPO = Path(__file__).resolve().parents[1]
+DEPENDENCIES = ("PyInstaller", "pyinstaller-hooks-contrib", "altgraph", "packaging", "setuptools", "numpy", "Pillow")
+
+
+def run(command, **kwargs):
+    return subprocess.check_output(command, text=True, **kwargs).strip()
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2)+"\n", encoding="utf-8")
+
+
+def version(source):
+    for item in ast.parse(source).body:
+        if isinstance(item, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "__version__" for t in item.targets):
+            return ast.literal_eval(item.value)
+    raise RuntimeError("application version missing")
+
+
+def copy_licenses(destination, font_license, toc):
+    directory = destination / "licenses"
+    directory.mkdir()
+    inventory = []
+    for name in DEPENDENCIES:
+        dist = metadata.distribution(name)
+        files = []
+        for entry in dist.files or []:
+            low = str(entry).lower()
+            if any(word in low for word in ("license", "copying", "notice")) and ".py" not in Path(low).suffix:
+                source = Path(dist.locate_file(entry))
+                if not source.is_file():
+                    continue
+                relative = Path(name) / Path(str(entry))
+                if ".." in relative.parts:
+                    continue
+                target = directory / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, target)
+                files.append(str(target.relative_to(destination)))
+        if not files:
+            raise RuntimeError(f"license files missing for {name}")
+        inventory.append(dict(component=name, version=dist.version, files=files,
+                              source=f"https://pypi.org/project/{name}/{dist.version}/#files"))
+    python_license = Path(sysconfig.get_path("stdlib")) / "LICENSE.txt"
+    if not python_license.is_file():
+        python_license = Path(sys.base_prefix) / "LICENSE.txt"
+    if not python_license.is_file():
+        raise RuntimeError("Python LICENSE.txt missing")
+    target = directory / "Python" / "LICENSE.txt"
+    target.parent.mkdir()
+    shutil.copy2(python_license, target)
+    inventory.append(dict(component="Python", version=platform.python_version(),
+                          files=[str(target.relative_to(destination))], source="https://www.python.org/downloads/source/"))
+    target = directory / "NotoSansCJK" / "copyright"
+    target.parent.mkdir()
+    shutil.copy2(font_license, target)
+    inventory.append(dict(component="Noto Sans CJK", files=[str(target.relative_to(destination))],
+                          source="https://github.com/notofonts/noto-cjk"))
+    # Native system dependencies copied by PyInstaller need their own notices.
+    originals = {}
+    def visit(value):
+        if isinstance(value, (tuple, list)):
+            if (len(value) == 3 and isinstance(value[0], str) and isinstance(value[1], str)
+                    and value[2] in ("BINARY", "EXTENSION")):
+                originals[value[0]] = value[1]
+            else:
+                for child in value:
+                    visit(child)
+    visit(ast.literal_eval(toc.read_text()))
+    packages = set()
+    for relative, original in originals.items():
+        if not (destination/"_internal"/relative).exists() or not original.startswith(("/lib/", "/usr/lib/")):
+            continue
+        if not shutil.which("dpkg-query"):
+            raise RuntimeError("dpkg-query is required to collect system-library copyright notices")
+        candidates = [original, str(Path(original).resolve())]
+        owner = None
+        for candidate in candidates:
+            result = subprocess.run(["dpkg-query", "-S", candidate], capture_output=True, text=True)
+            if result.returncode == 0:
+                owner = result.stdout.split(": ", 1)[0].splitlines()[0]
+                break
+        if not owner:
+            raise RuntimeError(f"cannot find native-library license owner: {original}")
+        packages.add(owner)
+    for package in sorted(packages):
+        files = run(["dpkg-query", "-L", package]).splitlines()
+        copyrights = [Path(p) for p in files if p.endswith("/copyright") and Path(p).is_file()]
+        if not copyrights:
+            raise RuntimeError(f"copyright file missing for system package {package}")
+        target = directory/"system"/package.replace(":", "_")/"copyright"
+        target.parent.mkdir(parents=True)
+        shutil.copy2(copyrights[0], target)
+        inventory.append(dict(component=package, version=run(["dpkg-query", "-W", "-f=${Version}", package]),
+                              files=[str(target.relative_to(destination))]))
+    write_json(directory/"inventory.json", inventory)
+    return inventory
+
+
+def archive_bundle(folder, archive, stamp):
+    def normalize(info):
+        info.uid = info.gid = 0
+        info.uname = info.gname = ""
+        info.mtime = stamp
+        if info.issym() and (Path(info.linkname).is_absolute() or
+                            not (folder/Path(info.name).relative_to(folder.name)).resolve().is_relative_to(folder.resolve())):
+            raise RuntimeError(f"unsafe release symlink: {info.name}")
+        return info
+    with archive.open("wb") as raw:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=stamp, compresslevel=6) as gz:
+            with tarfile.open(fileobj=gz, mode="w") as tar:
+                tar.add(folder, arcname=folder.name, filter=normalize)
+    with archive.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    archive.with_suffix(archive.suffix+".sha256").write_text(f"{digest}  {archive.name}\n")
+    return digest
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--ffmpeg-root", required=True, type=Path, help="extracted upstream root containing bin/ffmpeg and bin/ffprobe")
+    p.add_argument("--vendor-manifest", required=True, type=Path, help="upstream version, URL, checksum and source information JSON")
+    p.add_argument("--font", type=Path, default=Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"))
+    p.add_argument("--font-license", type=Path, default=Path("/usr/share/doc/fonts-noto-cjk/copyright"))
+    p.add_argument("--output", type=Path, default=REPO/"dist")
+    p.add_argument("--system-cxx", action="store_true", help="use standard OS libstdc++6/libgcc-s1 instead of bundling the build host's versions")
+    args = p.parse_args(argv)
+    if platform.system() != "Linux" or platform.machine() != "x86_64" or sys.version_info[:2] != (3, 12):
+        p.error("build requires Linux x86_64 and Python 3.12")
+    for value in (args.font, args.font_license, args.vendor_manifest):
+        if not value.is_file():
+            p.error(f"file missing: {value}")
+    vendor = args.ffmpeg_root.resolve()
+    for executable in (vendor/"bin/ffmpeg", vendor/"bin/ffprobe"):
+        if not executable.is_file() or not os.access(executable, os.X_OK):
+            p.error(f"vendor executable missing: {executable}")
+    dirty = bool(run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=REPO))
+    if dirty:
+        p.error("commit source changes before a release build")
+    commit = run(["git", "rev-parse", "HEAD"], cwd=REPO)
+    stamp = int(run(["git", "show", "-s", "--format=%ct", "HEAD"], cwd=REPO))
+    app_version = version(run(["git", "show", f"{commit}:tarvideo/__init__.py"], cwd=REPO))
+    dependencies = {name: metadata.version(name) for name in DEPENDENCIES}
+    pinned = {}
+    for line in run(["git", "show", f"{commit}:packaging/requirements-build.txt"], cwd=REPO).splitlines():
+        if line and not line.startswith("#"):
+            name, required = line.split("==", 1)
+            pinned[name] = required
+    if dependencies != pinned:
+        p.error(f"install the exact requirements-build.txt versions: {dependencies}")
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    name = f"tilevideofortar-{app_version}-linux-x86_64"
+    destination = output/name
+    archive = output/(name+".tar.gz")
+    if destination.exists() or archive.exists():
+        p.error(f"output already exists: {destination} or {archive}")
+    vendor_info = json.loads(args.vendor_manifest.read_text())
+    for tool in ("ffmpeg", "ffprobe"):
+        expected = vendor_info.get("binaries", {}).get(tool, {}).get("sha256")
+        with (vendor/"bin"/tool).open("rb") as binary:
+            actual = hashlib.file_digest(binary, "sha256").hexdigest()
+        if not expected or actual != expected:
+            p.error(f"vendor manifest does not match {tool}: expected {expected}, actual {actual}")
+    (REPO/"build").mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="release-build-", dir=REPO/"build") as temporary:
+        work = Path(temporary)
+        snapshot = work/"source"
+        snapshot.mkdir()
+        subprocess.run(["git", "archive", "--format=tar", "--output", str(work/"source.tar"), commit],
+                       cwd=REPO, check=True)
+        with tarfile.open(work/"source.tar") as source:
+            source.extractall(snapshot, filter="data")
+        env = dict(os.environ, SOURCE_DATE_EPOCH=str(stamp), PYINSTALLER_CONFIG_DIR=str(work/"cache"))
+        command = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--clean", "--noupx",
+                   "--name", "tilevideofortar", "--paths", str(snapshot),
+                   "--add-data", f"{args.font.resolve()}:assets", "--distpath", str(work/"dist"),
+                   "--workpath", str(work/"work"), "--specpath", str(work/"spec"),
+                   str(snapshot/"packaging/entrypoint.py")]
+        with (work/"build.log").open("w") as logfile:
+            subprocess.run(command, cwd=snapshot, env=env, stdout=logfile, stderr=subprocess.STDOUT, check=True)
+        shutil.copytree(work/"dist/tilevideofortar", destination, symlinks=True)
+        if args.system_cxx:
+            for path in (destination/"_internal").rglob("*"):
+                if path.name.startswith(("libstdc++", "libgcc_s")) and not path.is_dir():
+                    path.unlink()
+        shutil.copytree(vendor, destination/"vendor/ffmpeg", symlinks=True,
+                        ignore=lambda directory, names: {"lib", "include"} if Path(directory)==vendor else set())
+        (destination/"bin").mkdir()
+        for tool in ("ffmpeg", "ffprobe"):
+            (destination/"bin"/tool).symlink_to(f"../vendor/ffmpeg/bin/{tool}")
+        shutil.copy2(snapshot/"packaging/README_ja.md", destination/"README_ja.md")
+        # Preserve the source documentation's relative links, including code
+        # and synthetic examples, using the same immutable source snapshot.
+        shutil.copytree(snapshot, destination, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        # Ship the matching application source and rebuild helpers, excluding data and environments.
+        source_archive = destination/"source.tar.gz"
+        subprocess.run(["git", "archive", "--format=tar.gz", "--output", str(source_archive), commit], cwd=REPO, check=True)
+        validation = destination/"validation"
+        validation.mkdir()
+        shutil.copy2(work/"build.log", validation/"build.log")
+        inventory = copy_licenses(destination, args.font_license,
+                                  work/"work/tilevideofortar/COLLECT-00.toc")
+        abi_path = validation/"abi.json"
+        status = subprocess.run([sys.executable, str(snapshot/"packaging/audit_elf.py"), str(destination),
+                                 "--output", str(abi_path), "--max-glibc", "2.35"],
+                                capture_output=True, text=True)
+        if status.returncode:
+            raise RuntimeError(f"ABI audit failed: {abi_path}\n{status.stdout[-2000:]}\n{status.stderr[-1000:]}")
+        abi = json.loads(abi_path.read_text())
+        ffmpeg_version = run([str(destination/"bin/ffmpeg"), "-version"]).splitlines()[0]
+        ffprobe_version = run([str(destination/"bin/ffprobe"), "-version"]).splitlines()[0]
+        if ffmpeg_version.split("version ",1)[-1].split()[0] != ffprobe_version.split("version ",1)[-1].split()[0]:
+            raise RuntimeError("FFmpeg and ffprobe are from different builds")
+        write_json(destination/"RELEASE.json", dict(
+            name="tilevideofortar", version=app_version, source_commit=commit, dirty_source=dirty,
+            platform="linux-x86_64", target_ubuntu=["22.04", "24.04"], python=platform.python_version(),
+            build_os=platform.freedesktop_os_release(), build_libc=platform.libc_ver(),
+            dependencies=dependencies, system_cxx=args.system_cxx,
+            os_runtime=["glibc >= 2.35", "libstdc++6", "libgcc-s1"] if args.system_cxx else ["glibc >= 2.35"],
+            ffmpeg=dict(version=ffmpeg_version, ffprobe_version=ffprobe_version, build=vendor_info),
+            abi=dict(compatible=abi.get("abi_compatible"), max_glibc=abi.get("max_glibc"), report="validation/abi.json"),
+            ubuntu_runtime_validation="host CPU test in validation/; Ubuntu matrix results are separate",
+            smoke_validation="required: default codec environment check plus h264 variable-duration release smoke",
+            nvidia_validation="requires target-machine driver and an actual NVENC probe",
+            license_inventory="licenses/inventory.json", source_archive="source.tar.gz"))
+        notice = ["# Third-party notices / 第三者の告知", "",
+                  "各コンポーネントの全文ライセンスは licenses/ と vendor/ffmpeg/ を参照してください。",
+                  "本体のライセンス条件はリポジトリの指定に従い、このパッケージ作成では変更しません。", "",
+                  "FFmpeg / ffprobe は同一の固定ソースからビルドしています。版・SHA256・ソース情報は RELEASE.json を参照してください。",
+                  "対応する原ソース一式、ライセンス、ビルドコマンドとスクリプトは vendor/ffmpeg/sources/ に保持しています。", "",
+                  "| Component | Version | License files |", "| --- | --- | --- |"]
+        for item in inventory:
+            notice.append(f"| {item['component']} | {item.get('version','')} | {'; '.join(item['files'])} |")
+        (destination/"THIRD_PARTY_NOTICES.md").write_text("\n".join(notice)+"\n")
+        result = subprocess.run([str(destination/"tilevideofortar"), "--check-env", "--json"],
+                                    capture_output=True, text=True, timeout=150)
+        (validation/"check-env.log").write_text(result.stderr)
+        (validation/"check-env.json").write_text(result.stdout)
+        if result.returncode:
+            raise RuntimeError(f"bundled runtime environment check failed: {validation/'check-env.json'}")
+        subprocess.run([sys.executable, str(snapshot/"packaging/smoke_release.py"),
+                            str(destination/"tilevideofortar"), "--report", str(validation/"smoke.json")],
+                           check=True, stdout=subprocess.DEVNULL, timeout=180)
+    digest = archive_bundle(destination, archive, stamp)
+    print(json.dumps(dict(directory=str(destination), archive=str(archive), sha256=digest,
+                          source_commit=commit, dirty_source=dirty), ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
