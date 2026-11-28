@@ -1,0 +1,35 @@
+Command: /usr/bin/ffmpeg -hide_banner -nostdin -nostats -loglevel info -n -f rawvideo -pixel_format rgb24 -video_size 3840x2160 -framerate 30 -i pipe:0 -vf scale=in_range=pc:out_range=tv:out_color_matrix=bt709,format=yuv420p,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709 -filter_threads 1 -threads 1 -an -sn -dn -pix_fmt yuv420p -color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv -g 60 -maxrate 6M -bufsize 12M -c:v libx264 -preset veryfast -crf 26 -video_track_timescale 30000 -movflags +faststart -f mp4 /tmp/tarvideo-variable-output/.chunks/chunk_00000001.mp4
+Input #0, rawvideo, from 'pipe:0':
+  Duration: N/A, start: 0.000000, bitrate: 5971968 kb/s
+  Stream #0:0: Video: rawvideo (RGB[24] / 0x18424752), rgb24, 3840x2160, 5971968 kb/s, 30 tbr, 30 tbn
+Stream mapping:
+  Stream #0:0 -> #0:0 (rawvideo (native) -> h264 (libx264))
+[libx264 @ 0x5630810f9a00] using cpu capabilities: MMX2 SSE2Fast SSSE3 SSE4.2 AVX FMA3 BMI2 AVX2 AVX512
+[libx264 @ 0x5630810f9a00] profile High, level 5.1, 4:2:0, 8-bit
+[libx264 @ 0x5630810f9a00] 264 - core 164 r3108 31e19f9 - H.264/MPEG-4 AVC codec - Copyleft 2003-2023 - http://www.videolan.org/x264.html - options: cabac=1 ref=1 deblock=1:0:0 analyse=0x3:0x113 me=hex subme=2 psy=1 psy_rd=1.00:0.00 mixed_ref=0 me_range=16 chroma_me=1 trellis=0 8x8dct=1 cqm=0 deadzone=21,11 fast_pskip=1 chroma_qp_offset=0 threads=1 lookahead_threads=1 sliced_threads=0 nr=0 decimate=1 interlaced=0 bluray_compat=0 constrained_intra=0 bframes=3 b_pyramid=2 b_adapt=1 b_bias=0 direct=1 weightb=1 open_gop=0 weightp=1 keyint=60 keyint_min=6 scenecut=40 intra_refresh=0 rc_lookahead=10 rc=crf mbtree=1 crf=26.0 qcomp=0.60 qpmin=0 qpmax=69 qpstep=4 vbv_maxrate=6000 vbv_bufsize=12000 crf_max=0.0 nal_hrd=none filler=0 ip_ratio=1.40 aq=1:1.00
+Output #0, mp4, to '/tmp/tarvideo-variable-output/.chunks/chunk_00000001.mp4':
+  Metadata:
+    encoder         : Lavf61.7.103
+  Stream #0:0: Video: h264 (avc1 / 0x31637661), yuv420p(tv, bt709, progressive), 3840x2160, q=2-31, 30 fps, 30k tbn
+      Metadata:
+        encoder         : Lavc61.19.101 libx264
+      Side data:
+        cpb: bitrate max/min/avg: 6000000/0/0 buffer size: 12000000 vbv_delay: N/A
+[mp4 @ 0x5630810fb000] Starting second pass: moving the moov atom to the beginning of the file
+[out#0/mp4 @ 0x5630810faec0] video:52KiB audio:0KiB subtitle:0KiB other streams:0KiB global headers:0KiB muxing overhead: 2.680307%
+frame=   45 fps= 24 q=32.0 Lsize=      53KiB time=00:00:01.43 bitrate= 303.6kbits/s speed=0.77x    
+[libx264 @ 0x5630810f9a00] frame I:1     Avg QP:13.46  size: 34344
+[libx264 @ 0x5630810f9a00] frame P:11    Avg QP:28.76  size:   619
+[libx264 @ 0x5630810f9a00] frame B:33    Avg QP:34.55  size:   335
+[libx264 @ 0x5630810f9a00] consecutive B-frames:  2.2%  0.0%  0.0% 97.8%
+[libx264 @ 0x5630810f9a00] mb I  I16..4: 97.5%  0.0%  2.4%
+[libx264 @ 0x5630810f9a00] mb P  I16..4:  0.2%  0.0%  0.0%  P16..4:  0.1%  0.0%  0.0%  0.0%  0.0%    skip:99.7%
+[libx264 @ 0x5630810f9a00] mb B  I16..4:  0.0%  0.0%  0.0%  B16..8:  0.0%  0.0%  0.0%  direct: 0.0%  skip:100.0%  L0:40.0% L1:48.7% BI:11.3%
+[libx264 @ 0x5630810f9a00] 8x8 transform intra:0.0% inter:0.9%
+[libx264 @ 0x5630810f9a00] coded y,uvDC,uvAC intra: 1.6% 0.5% 0.4% inter: 0.0% 0.0% 0.0%
+[libx264 @ 0x5630810f9a00] i16 v,h,dc,p: 98%  1%  1%  0%
+[libx264 @ 0x5630810f9a00] i8 v,h,dc,ddl,ddr,vr,hd,vl,hu: 14% 14% 52%  9%  0%  0%  0%  0% 11%
+[libx264 @ 0x5630810f9a00] i4 v,h,dc,ddl,ddr,vr,hd,vl,hu: 27% 19% 31%  4%  3%  4%  5%  5%  2%
+[libx264 @ 0x5630810f9a00] i8c dc,h,v,p: 99%  1%  0%  0%
+[libx264 @ 0x5630810f9a00] Weighted P-Frames: Y:0.0% UV:0.0%
+[libx264 @ 0x5630810f9a00] kb/s:278.53

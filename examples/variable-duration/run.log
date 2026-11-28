@@ -1,0 +1,19 @@
+2026-11-28 07:07:14,785 INFO 起動時にCPU/RAM/GPUを調査し、HDD reader 1担当の実行戦略を計画します
+2026-11-28 07:07:15,123 INFO encoder=h264 gpu=0 quality=26 preset=veryfast maxrate=6M bufsize=12M threads=1
+2026-11-28 07:07:15,124 INFO 実効CPU=4 JPEG decode=1、encode担当=1、encoder threads=1、先読み=1ページ、JPEG buffer=512MiB、RGB cache総額=5.90GiB、temp=/tmp/tarvideo-variable-cache
+2026-11-28 07:07:15,124 INFO 戦略: cgroup CPU quota=4 CPUを適用しました（実効CPU数=4）。
+2026-11-28 07:07:15,124 INFO 戦略: 空きRAMをcgroupメモリ残量でも制限しました。
+2026-11-28 07:07:15,124 INFO 戦略: GPU情報を取得できません。CPUエンコード候補を使用します: [Errno 2] No such file or directory: 'nvidia-smi'
+2026-11-28 07:07:15,124 INFO 戦略: メモリ配分は概算です。64MiB/decoder、encoder領域、RGBキャッシュ、待機JPEGを同じRAM予算内で計上しています。
+2026-11-28 07:07:15,124 INFO 戦略: 完成チャンクは出力先/.chunksへ保存します。結合前の動画と最終MP4のため出力ディスクの空きが必要です。
+2026-11-28 07:07:15,124 INFO 戦略: 明示されたtemp-dirを優先しました。計画段階ではディレクトリを作成しません。
+2026-11-28 07:07:15,124 INFO 戦略: 指定一時領域の媒体は未判別です。HDD上なら入力とRGBキャッシュI/Oが競合し得ます。
+2026-11-28 07:07:15,124 INFO tar数=3、4K 8×6（カウンタ1枠+画像47枠）、30fps、速度倍率=2倍、分割上限=36000フレーム
+2026-11-28 07:07:15,140 INFO [1/3] 01_short_11_frames.tar: 画像11→2枚、有効2枚
+2026-11-28 07:07:15,140 INFO [2/3] 02_long_30_frames.tar: 画像30→3枚、有効3枚
+2026-11-28 07:07:15,140 INFO [3/3] 03_no_images.tar: 画像0→0枚、有効0枚
+2026-11-28 07:07:15,140 WARNING 03_no_images.tar: no supported images in image-dir 'camera/front'
+2026-11-28 07:07:15,141 INFO ページ1 準備完了 0.01秒、エンコードへ（45フレーム）
+2026-11-28 07:07:17,258 INFO ページ1 エンコード完了 2.12秒
+2026-11-28 07:07:17,422 INFO 完成 overview_0001.mp4: 45フレーム / 1.500秒 / 0.05MB（チャンクを再圧縮せず結合）
+2026-11-28 07:07:17,423 INFO 終了 status=completed_with_errors、経過2.64秒、平均17.06出力fps

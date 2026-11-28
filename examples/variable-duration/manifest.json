@@ -1,0 +1,279 @@
+{
+  "schema_version": 4,
+  "status": "completed_with_errors",
+  "created_at": "2026-11-28T07:07:14.785457+00:00",
+  "input_root": "/tmp/tarvideo-variable-input",
+  "image_dir": "camera/front",
+  "settings": {
+    "input": "/tmp/tarvideo-variable-input",
+    "image_dir": "camera/front",
+    "output": "/tmp/tarvideo-variable-output",
+    "depth": 4,
+    "source_fps": 10,
+    "sample_fps": 1,
+    "output_fps": 30,
+    "repeat": 15,
+    "max_minutes": 20,
+    "encoder": "h264",
+    "quality": null,
+    "preset": null,
+    "maxrate": "6M",
+    "bufsize": "12M",
+    "bitrate": "4M",
+    "workers": 1,
+    "encoder_threads": 1,
+    "memory_gib": null,
+    "buffer_mib": null,
+    "cache_gib": null,
+    "temp_dir": "/tmp/tarvideo-variable-cache",
+    "font": null,
+    "font_size": 14,
+    "max_member_mib": 256,
+    "max_pixels": 100000000,
+    "limit": null,
+    "ffmpeg": "ffmpeg",
+    "dry_run": false,
+    "max_frames": 36000
+  },
+  "frame_ranges": "end-exclusive",
+  "encoder": {
+    "encoder": "h264",
+    "fps": 30,
+    "quality": 26,
+    "preset": "veryfast",
+    "maxrate": "6M",
+    "bufsize": "12M",
+    "bitrate": "4M",
+    "threads": 1,
+    "ffmpeg": "/usr/bin/ffmpeg",
+    "gpu": 0
+  },
+  "encoders": [
+    {
+      "encoder": "h264",
+      "fps": 30,
+      "quality": 26,
+      "preset": "veryfast",
+      "maxrate": "6M",
+      "bufsize": "12M",
+      "bitrate": "4M",
+      "threads": 1,
+      "ffmpeg": "/usr/bin/ffmpeg",
+      "gpu": 0
+    }
+  ],
+  "strategy": {
+    "decode_workers": 1,
+    "encoder_threads": 1,
+    "encoder_workers": 1,
+    "pending_bytes": 536870912,
+    "cache_budget_bytes": 6333107404,
+    "cache_per_page_bytes": 3166553702,
+    "temp_dir": "/tmp/tarvideo-variable-cache",
+    "max_cached_pages": 2,
+    "notes": [
+      "cgroup CPU quota=4 CPUを適用しました（実効CPU数=4）。",
+      "空きRAMをcgroupメモリ残量でも制限しました。",
+      "GPU情報を取得できません。CPUエンコード候補を使用します: [Errno 2] No such file or directory: 'nvidia-smi'",
+      "メモリ配分は概算です。64MiB/decoder、encoder領域、RGBキャッシュ、待機JPEGを同じRAM予算内で計上しています。",
+      "完成チャンクは出力先/.chunksへ保存します。結合前の動画と最終MP4のため出力ディスクの空きが必要です。",
+      "明示されたtemp-dirを優先しました。計画段階ではディレクトリを作成しません。",
+      "指定一時領域の媒体は未判別です。HDD上なら入力とRGBキャッシュI/Oが競合し得ます。"
+    ],
+    "resources": {
+      "cpus": 4,
+      "available_memory_bytes": 15832768512,
+      "gpu_indices": [],
+      "gpu_names": [],
+      "notes": [
+        "cgroup CPU quota=4 CPUを適用しました（実効CPU数=4）。",
+        "空きRAMをcgroupメモリ残量でも制限しました。",
+        "GPU情報を取得できません。CPUエンコード候補を使用します: [Errno 2] No such file or directory: 'nvidia-smi'"
+      ],
+      "memory_budget_bytes": 15832768512,
+      "encoder_reserve_bytes": 268435456,
+      "process_reserve_bytes": 67108864,
+      "decode_worker_bytes": 67108864,
+      "cpu_encoder": true
+    },
+    "status": "verified",
+    "selected_encoders": [
+      {
+        "encoder": "h264",
+        "fps": 30,
+        "quality": 26,
+        "preset": "veryfast",
+        "maxrate": "6M",
+        "bufsize": "12M",
+        "bitrate": "4M",
+        "threads": 1,
+        "ffmpeg": "/usr/bin/ffmpeg",
+        "gpu": 0
+      }
+    ],
+    "input_readers": 1,
+    "read_order": "forward-physical-offset",
+    "input_storage": "hdd-assumed",
+    "jpeg_pixels_hint": 8000000,
+    "encoded_chunk_dir": "/tmp/tarvideo-variable-output/.chunks"
+  },
+  "font": "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+  "pages": [
+    {
+      "page": 1,
+      "frames": 45,
+      "tar_start": 1,
+      "tar_end": 3,
+      "preprocess_seconds": 0.013819409000006999,
+      "clips": [
+        {
+          "tile": 1,
+          "row": 1,
+          "column": 2,
+          "tar_path": "01_short_11_frames.tar",
+          "basename": "01_short_11_frames.tar",
+          "image_count": 11,
+          "sample_count": 2,
+          "source_duration_seconds": 1.1,
+          "playback_frames": 17,
+          "playback_duration_seconds": 0.5666666666666667,
+          "valid_count": 2,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.009301769000103377,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 45,
+              "start_seconds": 0.0,
+              "end_seconds": 1.5,
+              "page_start_frame": 0,
+              "page_end_frame": 45,
+              "playback_start_seconds": 0.0,
+              "playback_end_seconds": 0.5666666666666667,
+              "ended_start_seconds": 0.5666666666666667
+            }
+          ]
+        },
+        {
+          "tile": 2,
+          "row": 1,
+          "column": 3,
+          "tar_path": "02_long_30_frames.tar",
+          "basename": "02_long_30_frames.tar",
+          "image_count": 30,
+          "sample_count": 3,
+          "source_duration_seconds": 3.0,
+          "playback_frames": 45,
+          "playback_duration_seconds": 1.5,
+          "valid_count": 3,
+          "errors": [],
+          "error_count": 0,
+          "status": "ok",
+          "preprocess_seconds": 0.010228491000361828,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 45,
+              "start_seconds": 0.0,
+              "end_seconds": 1.5,
+              "page_start_frame": 0,
+              "page_end_frame": 45,
+              "playback_start_seconds": 0.0,
+              "playback_end_seconds": 1.5,
+              "ended_start_seconds": null
+            }
+          ]
+        },
+        {
+          "tile": 3,
+          "row": 1,
+          "column": 4,
+          "tar_path": "03_no_images.tar",
+          "basename": "03_no_images.tar",
+          "image_count": 0,
+          "sample_count": 0,
+          "source_duration_seconds": 0.0,
+          "playback_frames": 0,
+          "playback_duration_seconds": 0.0,
+          "valid_count": 0,
+          "errors": [
+            "no supported images in image-dir 'camera/front'"
+          ],
+          "error_count": 1,
+          "status": "error",
+          "preprocess_seconds": 0.00021246200003588456,
+          "intervals": [
+            {
+              "file": "overview_0001.mp4",
+              "start_frame": 0,
+              "end_frame": 45,
+              "start_seconds": 0.0,
+              "end_seconds": 1.5,
+              "page_start_frame": 0,
+              "page_end_frame": 45,
+              "playback_start_seconds": null,
+              "playback_end_seconds": null,
+              "ended_start_seconds": null
+            }
+          ]
+        }
+      ],
+      "physical_image_reads": 5,
+      "peak_pending_jpeg_bytes": 22907,
+      "rgb_cache_bytes": 2361600,
+      "compose_pipe_encode_seconds": 2.1156261309997717,
+      "encoder_gpu": null
+    }
+  ],
+  "parts": [
+    {
+      "file": "overview_0001.mp4",
+      "partial_file": "overview_0001.partial.mp4",
+      "status": "complete",
+      "planned_frames": 45,
+      "frames": 45,
+      "duration_seconds": 1.5,
+      "size_bytes": 54440,
+      "submitted_frames": 45,
+      "chunks": [
+        {
+          "file": ".chunks/chunk_00000001.mp4",
+          "status": "complete",
+          "frames": 45,
+          "submitted_frames": 45,
+          "page_start_frame": 0,
+          "part_start_frame": 0,
+          "retained": false,
+          "error": null
+        }
+      ]
+    }
+  ],
+  "errors": [],
+  "layout": {
+    "rows": 6,
+    "columns": 8,
+    "clips_per_page": 47,
+    "counter": {
+      "row": 1,
+      "column": 1,
+      "clock": "part_elapsed"
+    }
+  },
+  "totals": {
+    "archives": 3,
+    "images": 41,
+    "samples": 5,
+    "valid_images": 5,
+    "output_frames": 45,
+    "frames_submitted": 45,
+    "error_clips": 1
+  },
+  "elapsed_seconds": 2.6374950240001453,
+  "end_to_end_fps": 17.06164356350176,
+  "exit_code": 2
+}

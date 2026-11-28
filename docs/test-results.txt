@@ -58,16 +58,22 @@ test_h264_split_within_page_and_refuse_overwrite (test_integration.VideoIntegrat
 test_only_selected_camera_in_raw_tar_is_decoded_and_root_selection_is_rejected (test_integration.VideoIntegrationTests.test_only_selected_camera_in_raw_tar_is_decoded_and_root_selection_is_rejected) ... ok
 test_same_basename_empty_tar_and_corrupt_sample_keep_running (test_integration.VideoIntegrationTests.test_same_basename_empty_tar_and_corrupt_sample_keep_running) ... ok
 test_startup_strategy_records_manual_resource_budgets (test_integration.VideoIntegrationTests.test_startup_strategy_records_manual_resource_budgets) ... ok
+test_variable_duration_ended_state_and_seek_times_survive_twenty_frame_splits (test_integration.VideoIntegrationTests.test_variable_duration_ended_state_and_seek_times_survive_twenty_frame_splits) ... ok
+test_variable_duration_marks_end_at_frame_seventeen_and_keeps_empty_states (test_integration.VideoIntegrationTests.test_variable_duration_marks_end_at_frame_seventeen_and_keeps_empty_states) ... ok
 test_encoder_failure_cancels_preparation_and_joins_workers (test_pipeline.PipelineTests.test_encoder_failure_cancels_preparation_and_joins_workers) ... ok
+test_playback_duration_trims_partial_samples_and_avoids_float_boundary_errors (test_pipeline.PipelineTests.test_playback_duration_trims_partial_samples_and_avoids_float_boundary_errors) ... ok
 test_preparation_overlaps_encoding_but_third_page_waits_for_cache_slot (test_pipeline.PipelineTests.test_preparation_overlaps_encoding_but_third_page_waits_for_cache_slot) ... ok
 test_two_encoder_actors_concat_in_input_order_when_second_page_finishes_first (test_pipeline.PipelineTests.test_two_encoder_actors_concat_in_input_order_when_second_page_finishes_first) ... ok
 test_worker_timeout_is_reported_instead_of_retried_forever (test_pipeline.PipelineTests.test_worker_timeout_is_reported_instead_of_retried_forever) ... ok
+test_all_47_unused_slots_have_empty_and_blank_label_bands (test_render.RenderTests.test_all_47_unused_slots_have_empty_and_blank_label_bands) ... ok
 test_composition_preserves_template_and_labels (test_render.RenderTests.test_composition_preserves_template_and_labels) ... ok
 test_control_characters_and_validation (test_render.RenderTests.test_control_characters_and_validation) ... ok
 test_counter_time_rounding_and_part_reset (test_render.RenderTests.test_counter_time_rounding_and_part_reset) ... ok
 test_counter_updates_only_reserved_cell_and_reuses_static_text (test_render.RenderTests.test_counter_updates_only_reserved_cell_and_reuses_static_text) ... ok
 test_first_and_last_images_skip_counter (test_render.RenderTests.test_first_and_last_images_skip_counter) ... ok
 test_large_font_does_not_overflow_label_band (test_render.RenderTests.test_large_font_does_not_overflow_label_band) ... ok
+test_state_changes_preserve_filename_labels_and_counter (test_render.RenderTests.test_state_changes_preserve_filename_labels_and_counter) ... ok
+test_state_images_are_distinct_cached_centered_white_on_black (test_render.RenderTests.test_state_images_are_distinct_cached_centered_white_on_black) ... ok
 test_tiles_and_labels_stay_inside_cells (test_render.RenderTests.test_tiles_and_labels_stay_inside_cells) ... ok
 test_two_lines_when_ink_fits_the_band (test_render.RenderTests.test_two_lines_when_ink_fits_the_band) ... ok
 test_affinity_cgroup_v2_parent_quotas_and_remaining_memory (test_resources.ResourceInspectionTests.test_affinity_cgroup_v2_parent_quotas_and_remaining_memory) ... ok
@@ -85,6 +91,6 @@ test_memory_override_limits_all_budgets_and_gpu_absence_falls_back (test_resourc
 test_temp_selection_uses_shm_only_with_enough_free_space (test_resources.StrategyTests.test_temp_selection_uses_shm_only_with_enough_free_space) ... ok
 
 ----------------------------------------------------------------------
-Ran 79 tests in 20.264s
+Ran 85 tests in 28.477s
 
 OK
