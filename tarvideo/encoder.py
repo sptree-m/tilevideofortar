@@ -13,6 +13,10 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
@@ -26,6 +30,52 @@ WIDTH, HEIGHT = 3840, 2160
 
 class EncoderError(RuntimeError):
     """An encoder could not be initialized or did not finish successfully."""
+
+
+class EncoderCancelledError(CancelledError):
+    """An FFmpeg/ffprobe operation was explicitly cancelled."""
+
+
+def _stop_process(process: subprocess.Popen) -> None:
+    """Terminate and reap a child, escalating promptly if it ignores TERM."""
+    if process.poll() is None:
+        process.terminate()
+    try:
+        process.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def _run_cancellable(
+    command: list[str], *, stdout, stderr, cancel: threading.Event | None = None,
+    deadline: float | None = None,
+) -> int:
+    """Run with regular-file diagnostics and bounded cancellation latency."""
+    if cancel is not None and cancel.is_set():
+        raise EncoderCancelledError("動画処理を中断しました")
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TimeoutError("動画処理の期限を超過しました")
+    process = subprocess.Popen(
+        command, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
+        start_new_session=True,
+    )
+    try:
+        while True:
+            if cancel is not None and cancel.is_set():
+                raise EncoderCancelledError("動画処理を中断しました")
+            status = process.poll()
+            if status is not None:
+                return status
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("動画処理の期限を超過しました")
+            if cancel is None:
+                time.sleep(0.05)
+            else:
+                cancel.wait(0.05)
+    except BaseException:
+        _stop_process(process)
+        raise
 
 
 @dataclass(frozen=True)
@@ -133,7 +183,10 @@ def _tail(path: Path, limit: int = 3000) -> str:
         return "(FFmpegログを読み出せませんでした)"
 
 
-def _probe(config: EncoderConfig, output_dir: Path) -> None:
+def _probe(
+    config: EncoderConfig, output_dir: Path, *, deadline: float | None = None,
+    cancel: threading.Event | None = None,
+) -> None:
     label = config.encoder.replace("-", "_")
     if config.encoder.endswith("-nvenc"):
         label += f"_gpu{config.gpu}"
@@ -148,13 +201,14 @@ def _probe(config: EncoderConfig, output_dir: Path) -> None:
             logfile.write(("Command: " + " ".join(command) + "\n").encode("utf-8"))
             logfile.flush()
             try:
-                result = subprocess.run(
-                    command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                    stderr=logfile, timeout=120, check=False,
+                status = _run_cancellable(
+                    command, stdout=subprocess.DEVNULL, stderr=logfile,
+                    deadline=min(deadline, time.monotonic() + 10) if deadline is not None else time.monotonic() + 10,
+                    cancel=cancel,
                 )
-            except subprocess.TimeoutExpired as exc:
+            except TimeoutError as exc:
                 raise EncoderError(f"{config.encoder}の4K事前テストがタイムアウトしました: {log_path}") from exc
-        if result.returncode:
+        if status:
             raise EncoderError(f"{config.encoder}の4K事前テストに失敗しました: {log_path}\n{_tail(log_path)}")
         if config.encoder == "svt-av1":
             probe_log = log_path.read_text(encoding="utf-8", errors="replace")
@@ -169,6 +223,7 @@ def _probe(config: EncoderConfig, output_dir: Path) -> None:
 
 def select_encoders(
     config: EncoderConfig, output_dir: Path, gpu_indices: list[int] | None = None,
+    *, deadline: float | None = None, cancel: threading.Event | None = None,
 ) -> list[EncoderConfig]:
     """Return independently tested, matching encoders for parallel chunks.
 
@@ -179,6 +234,10 @@ def select_encoders(
     """
     if config.encoder not in {"auto", "av1-nvenc", "hevc-nvenc", "svt-av1", "h264"}:
         raise ValueError(f"encoderが不正です: {config.encoder}")
+    if cancel is not None and cancel.is_set():
+        raise EncoderCancelledError("エンコーダーの確認を中断しました")
+    if deadline is not None and time.monotonic() >= deadline:
+        raise EncoderError("エンコーダーの確認開始前に時間予算を使い切りました")
     if not isinstance(config.fps, int) or config.fps < 1:
         raise ValueError("fpsは正の整数で指定してください")
     if not isinstance(config.threads, int) or config.threads < 1:
@@ -199,11 +258,21 @@ def select_encoders(
     config = replace(config, ffmpeg=executable)
     version_path = output_dir / "ffmpeg_version.log"
     with version_path.open("wb") as logfile:
-        result = subprocess.run(
-            [executable, "-version"], stdin=subprocess.DEVNULL,
-            stdout=logfile, stderr=subprocess.STDOUT, timeout=20, check=False,
-        )
-    if result.returncode:
+        try:
+            if cancel is None and deadline is None:
+                status = subprocess.run(
+                    [executable, "-version"], stdin=subprocess.DEVNULL,
+                    stdout=logfile, stderr=subprocess.STDOUT, timeout=10, check=False,
+                ).returncode
+            else:
+                status = _run_cancellable(
+                    [executable, "-version"], stdout=logfile, stderr=subprocess.STDOUT,
+                    cancel=cancel,
+                    deadline=min(deadline, time.monotonic() + 10) if deadline is not None else time.monotonic() + 10,
+                )
+        except (TimeoutError, subprocess.TimeoutExpired) as exc:
+            raise EncoderError(f"FFmpegのバージョン取得がタイムアウトしました: {version_path}") from exc
+    if status:
         raise EncoderError(f"FFmpegのバージョン取得に失敗しました: {version_path}")
     candidates = ["av1-nvenc", "hevc-nvenc", "svt-av1"] if config.encoder == "auto" else [config.encoder]
     failures: list[str] = []
@@ -221,7 +290,10 @@ def select_encoders(
         for index in probe_indices:
             gpu_config = replace(resolved, gpu=index)
             try:
-                _probe(gpu_config, output_dir)
+                if cancel is None and deadline is None:
+                    _probe(gpu_config, output_dir)
+                else:
+                    _probe(gpu_config, output_dir, deadline=deadline, cancel=cancel)
             except EncoderError as exc:
                 failures.append(str(exc))
                 LOG.warning("%s GPU%dは使用できません: %s", candidate, index, exc)
@@ -240,9 +312,12 @@ def select_encoders(
     )
 
 
-def select_encoder(config: EncoderConfig, output_dir: Path) -> EncoderConfig:
+def select_encoder(
+    config: EncoderConfig, output_dir: Path, *, deadline: float | None = None,
+    cancel: threading.Event | None = None,
+) -> EncoderConfig:
     """Compatibility wrapper returning the first tested configuration."""
-    return select_encoders(config, output_dir)[0]
+    return select_encoders(config, output_dir, deadline=deadline, cancel=cancel)[0]
 
 
 _SIGNATURE_KEYS = (
@@ -251,7 +326,9 @@ _SIGNATURE_KEYS = (
 )
 
 
-def _fragment_info(config: EncoderConfig, source: Path) -> tuple[dict, int]:
+def _fragment_info(
+    config: EncoderConfig, source: Path, cancel: threading.Event | None = None,
+) -> tuple[dict, int]:
     sibling = Path(config.ffmpeg).with_name("ffprobe")
     ffprobe = str(sibling) if sibling.is_file() else shutil.which("ffprobe")
     if not ffprobe:
@@ -262,16 +339,21 @@ def _fragment_info(config: EncoderConfig, source: Path) -> tuple[dict, int]:
         "-of", "json", str(source),
     ]
     try:
-        result = subprocess.run(
-            command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            timeout=30, check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+            status = _run_cancellable(
+                command, stdout=stdout, stderr=stderr, cancel=cancel,
+                deadline=time.monotonic() + 30,
+            )
+            stdout.seek(0)
+            stream_json = stdout.read().decode("utf-8", errors="replace")
+            stderr.seek(0)
+            errors = stderr.read().decode("utf-8", errors="replace")
+    except (OSError, TimeoutError) as exc:
         raise EncoderError(f"結合元チャンクを検査できません: {source}: {exc}") from exc
-    if result.returncode:
-        raise EncoderError(f"結合元チャンクのffprobeが失敗しました: {source}\n{result.stderr[-3000:]}")
+    if status:
+        raise EncoderError(f"結合元チャンクのffprobeが失敗しました: {source}\n{errors[-3000:]}")
     try:
-        stream = json.loads(result.stdout)["streams"][0]
+        stream = json.loads(stream_json)["streams"][0]
         frames = int(stream["nb_frames"])
         if frames < 1:
             raise ValueError("no video frames")
@@ -301,6 +383,7 @@ def _fragment_info(config: EncoderConfig, source: Path) -> tuple[dict, int]:
 
 def concat_fragments(
     config: EncoderConfig, fragments: list[Path], partial_path: Path, log_path: Path,
+    cancel: threading.Event | None = None,
 ) -> None:
     """Join finished, identically configured MP4 chunks without re-encoding.
 
@@ -310,6 +393,8 @@ def concat_fragments(
     """
     if not fragments:
         raise ValueError("結合する動画チャンクがありません")
+    if cancel is not None and cancel.is_set():
+        raise EncoderCancelledError("動画結合を中断しました")
     paths = [Path(path).resolve(strict=True) for path in fragments]
     if any(not path.is_file() or path.stat().st_size == 0 for path in paths):
         raise ValueError("結合元は空でない完成動画ファイルである必要があります")
@@ -320,7 +405,7 @@ def concat_fragments(
     if partial_path.resolve() in paths:
         raise ValueError("結合先と結合元には別のパスが必要です")
     try:
-        info = [_fragment_info(config, source) for source in paths]
+        info = [_fragment_info(config, source, cancel=cancel) for source in paths]
     except EncoderError as exc:
         log_path.write_text(str(exc) + "\n", encoding="utf-8")
         raise
@@ -340,6 +425,8 @@ def concat_fragments(
             total_frames = 0
             previous_boundary_us = 0
             for index, source in enumerate(paths):
+                if cancel is not None and cancel.is_set():
+                    raise EncoderCancelledError("動画結合を中断しました")
                 name = f"fragment_{index:08d}.mp4"
                 (directory / name).symlink_to(source)
                 handle.write(f"file '{name}'\n")
@@ -368,14 +455,212 @@ def concat_fragments(
             logfile.write(f"Maximum decode delay: {reorder_delay} frames\n".encode("ascii"))
             logfile.write(("Command: " + " ".join(command) + "\n").encode("utf-8"))
             logfile.flush()
-            result = subprocess.run(
-                command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                stderr=logfile, check=False,
-            )
-        if result.returncode:
+            try:
+                status = _run_cancellable(
+                    command, stdout=subprocess.DEVNULL, stderr=logfile, cancel=cancel,
+                )
+            except EncoderCancelledError:
+                partial_path.unlink(missing_ok=True)
+                raise
+        if status:
             raise EncoderError(
-                f"MP4チャンクの無再圧縮結合に失敗しました(exit={result.returncode}): {log_path}\n{_tail(log_path)}"
+                f"MP4チャンクの無再圧縮結合に失敗しました(exit={status}): {log_path}\n{_tail(log_path)}"
             )
+
+
+def benchmark_encoders(
+    configs: list[EncoderConfig], frames: Sequence[np.ndarray], sessions_per_gpu: int,
+    deadline: float, output_dir: Path, *, external_cancel: threading.Event | None = None,
+) -> dict:
+    """Measure fixed-quality concurrent encodes within an absolute deadline.
+
+    The frame sequence is indexed lazily: only one current frame per session
+    is retained here. Failed/incomplete jobs never contribute throughput.
+    Startup is approximated by time to submit the first complete RGB frame;
+    encoder flushing and initialization also remain in the measured total.
+    """
+    if not configs or not len(frames):
+        raise ValueError("試験にはエンコーダー設定と1枚以上の4Kフレームが必要です")
+    if sessions_per_gpu not in (1, 2):
+        raise ValueError("試験のGPU同時セッション数は1または2で指定してください")
+    if not math.isfinite(deadline):
+        raise ValueError("試験のdeadlineはmonotonic時刻の有限値が必要です")
+    if any(config.encoder == "auto" for config in configs):
+        raise ValueError("試験には実動確認済みのエンコーダー設定を渡してください")
+    resolved = [_resolved(config, config.encoder) for config in configs]
+    fields = ("encoder", "fps", "quality", "preset", "maxrate", "bufsize", "bitrate")
+    if any(any(getattr(config, key) != getattr(resolved[0], key) for key in fields) for config in resolved):
+        raise ValueError("同じ試験の全エンコーダーはコーデックと画質条件を統一してください")
+    gpu_mode = resolved[0].encoder.endswith("-nvenc")
+    if gpu_mode:
+        unique = {config.gpu: config for config in resolved}
+        resolved = list(unique.values())
+        jobs_to_run = [(config, session) for config in resolved for session in range(sessions_per_gpu)]
+    else:
+        sessions_per_gpu = 1
+        resolved = resolved[:1]
+        jobs_to_run = [(resolved[0], 0)]
+    start = time.monotonic()
+    result = {
+        "success": False, "elapsed_seconds": 0.0, "encoding_elapsed_seconds": 0.0,
+        "total_elapsed_seconds": 0.0, "frames": 0, "frames_per_second": 0.0,
+        "startup_seconds": 0.0, "process_launch_seconds": 0.0,
+        "timed_out": False, "cancelled": False,
+        "sessions_per_gpu": sessions_per_gpu, "jobs": [], "error": None,
+        "mux_success": False, "mux_timed_out": False, "mux_seconds": None,
+        "mux_bytes": 0, "mux_bytes_per_second": None, "mux_skipped_reason": None,
+    }
+    if external_cancel is not None and external_cancel.is_set():
+        result.update(cancelled=True, error="試験開始前に中断されました")
+        return result
+    if start >= deadline:
+        result.update(timed_out=True, error="試験開始前に時間予算を使い切りました")
+        return result
+    output_dir = Path(output_dir)
+    directory = Path(tempfile.mkdtemp(prefix="benchmark-", dir=output_dir))
+    cancel = threading.Event()
+    finished = threading.Event()
+    launch = threading.Event()
+    registry: dict[int, FrameEncoder] = {}
+    registry_lock = threading.Lock()
+    frame_count = 24
+
+    def cancellation_requested() -> bool:
+        return cancel.is_set() or (external_cancel is not None and external_cancel.is_set())
+
+    def stop_running() -> None:
+        cancel.set()
+        with registry_lock:
+            active = list(registry.values())
+        # Signal every real child before waiting for any one of them. This
+        # also unblocks writers stuck in a pipe write or encoder flush.
+        for writer in active:
+            process = getattr(writer, "_process", None)
+            if process is not None:
+                try:
+                    if process.poll() is None:
+                        process.terminate()
+                except OSError:
+                    pass
+        for writer in active:
+            try:
+                writer.abort()
+            except Exception:
+                LOG.exception("試験エンコーダーの停止に失敗しました")
+
+    def watchdog() -> None:
+        while not finished.is_set():
+            if (external_cancel is not None and external_cancel.is_set()) or time.monotonic() >= deadline:
+                stop_running()
+                return
+            finished.wait(min(0.05, max(0.001, deadline - time.monotonic())))
+
+    def run_job(index: int, config: EncoderConfig, session: int) -> dict:
+        launch.wait()
+        job_start = time.monotonic()
+        job = {
+            "gpu": config.gpu, "session": session, "encoder": config.encoder,
+            "success": False, "frames": 0, "submitted_frames": 0,
+            "elapsed_seconds": 0.0, "startup_seconds": 0.0,
+            "process_launch_seconds": 0.0, "timed_out": False, "error": None,
+            "_path": directory / f"job_{index:03d}.partial.mp4", "_index": index,
+        }
+        writer = None
+        try:
+            if cancellation_requested() or time.monotonic() >= deadline:
+                raise EncoderCancelledError("試験の時間予算を超過したか他セッションが失敗しました")
+            writer = FrameEncoder(config, job["_path"], directory / f"job_{index:03d}.log")
+            job["process_launch_seconds"] = time.monotonic() - job_start
+            with registry_lock:
+                registry[index] = writer
+            for number in range(frame_count):
+                if cancellation_requested() or time.monotonic() >= deadline:
+                    raise EncoderCancelledError("試験の時間予算を超過したか他セッションが失敗しました")
+                frame = frames[number % len(frames)]
+                writer.write(frame)
+                del frame
+                if number == 0:
+                    job["startup_seconds"] = time.monotonic() - job_start
+            if cancellation_requested():
+                raise EncoderCancelledError("試験を中断しました")
+            writer.finish()
+            if cancellation_requested() or time.monotonic() >= deadline:
+                raise EncoderCancelledError("試験の終了処理が時間予算を超過しました")
+            job.update(success=True, frames=writer.frames)
+        except Exception as exc:
+            job["error"] = str(exc)
+            job["timed_out"] = time.monotonic() >= deadline
+        finally:
+            if writer is not None:
+                job["submitted_frames"] = writer.frames
+                if not job["success"]:
+                    writer.abort()
+                with registry_lock:
+                    registry.pop(index, None)
+            job["elapsed_seconds"] = time.monotonic() - job_start
+            job["_finished"] = time.monotonic()
+        return job
+
+    timer = threading.Thread(target=watchdog, name="encoder-benchmark-deadline", daemon=True)
+    pool = ThreadPoolExecutor(max_workers=len(jobs_to_run), thread_name_prefix="encoder-benchmark")
+    timer.start()
+    jobs: list[dict] = []
+    try:
+        futures = [pool.submit(run_job, index, config, session) for index, (config, session) in enumerate(jobs_to_run)]
+        launch.set()
+        for future in as_completed(futures):
+            job = future.result()
+            jobs.append(job)
+            if not job["success"]:
+                stop_running()
+        jobs.sort(key=lambda job: job["_index"])
+        encoding_elapsed = max((job["_finished"] for job in jobs), default=time.monotonic()) - start
+        success = len(jobs) == len(jobs_to_run) and all(job["success"] for job in jobs)
+        result.update(
+            success=success, elapsed_seconds=encoding_elapsed,
+            encoding_elapsed_seconds=encoding_elapsed,
+            frames=sum(job["frames"] for job in jobs),
+            timed_out=any(job["timed_out"] for job in jobs),
+        )
+        if success:
+            result["frames_per_second"] = result["frames"] / max(encoding_elapsed, 1e-9)
+            result["startup_seconds"] = sum(job["startup_seconds"] for job in jobs) / len(jobs)
+            result["process_launch_seconds"] = sum(job["process_launch_seconds"] for job in jobs) / len(jobs)
+            selected = [job["_path"] for job in jobs if job["gpu"] == resolved[0].gpu]
+            if deadline - time.monotonic() >= 0.4 + len(selected) * 0.05:
+                mux_start = time.monotonic()
+                mux_output = directory / "mux.partial.mp4"
+                try:
+                    concat_fragments(resolved[0], selected, mux_output, directory / "mux.log", cancel=cancel)
+                    result.update(
+                        mux_success=True, mux_seconds=time.monotonic() - mux_start,
+                        mux_bytes=sum(source.stat().st_size for source in selected),
+                    )
+                    result["mux_bytes_per_second"] = result["mux_bytes"] / max(result["mux_seconds"], 1e-9)
+                except (EncoderCancelledError, EncoderError, OSError) as exc:
+                    result.update(
+                        mux_timed_out=time.monotonic() >= deadline,
+                        mux_seconds=time.monotonic() - mux_start,
+                        mux_skipped_reason=str(exc),
+                    )
+            else:
+                result["mux_skipped_reason"] = "コピー結合の試験に必要な時間予算が残っていません"
+        else:
+            result["error"] = "; ".join(job["error"] for job in jobs if job["error"])
+            result["mux_skipped_reason"] = "エンコード試験が未完了のため結合を省略しました"
+    finally:
+        finished.set()
+        launch.set()
+        stop_running()
+        pool.shutdown(wait=True, cancel_futures=True)
+        timer.join()
+        for source in directory.glob("*.mp4"):
+            source.unlink(missing_ok=True)
+        result["total_elapsed_seconds"] = time.monotonic() - start
+        result["jobs"] = [{key: value for key, value in job.items() if not key.startswith("_")} for job in jobs]
+        if external_cancel is not None and external_cancel.is_set():
+            result.update(cancelled=True, success=False, frames_per_second=0.0, error="試験を中断しました")
+    return result
 
 
 class FrameEncoder:
@@ -421,7 +706,7 @@ class FrameEncoder:
                 if count is None or count <= 0:
                     raise BrokenPipeError("FFmpeg stdin closed")
                 pending = pending[count:]
-        except (BrokenPipeError, OSError) as exc:
+        except (BrokenPipeError, OSError, ValueError) as exc:
             self.abort()
             raise EncoderError(f"FFmpegへのフレーム転送に失敗しました: {self.log_path}\n{_tail(self.log_path)}") from exc
         self.frames += 1
@@ -452,7 +737,7 @@ class FrameEncoder:
             if self._process.poll() is None:
                 self._process.terminate()
             try:
-                self._process.wait(timeout=10)
+                self._process.wait(timeout=1)
             except subprocess.TimeoutExpired:
                 self._process.kill()
                 self._process.wait()

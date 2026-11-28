@@ -1,0 +1,321 @@
+"""Measured candidate choice, safe fallback, and bounded online admission."""
+from concurrent.futures import CancelledError
+from dataclasses import replace
+from io import BytesIO
+import logging
+import json
+import math
+from pathlib import Path
+from types import SimpleNamespace
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+from PIL import Image
+
+from tarvideo.encoder import EncoderConfig
+from tarvideo.resources import GIB, MIB, ResourceInfo, Strategy
+from tarvideo.tuning import AdaptiveDecodePool, RuntimeController, _RepresentativeFrames, tune_startup
+
+
+def jpeg(color):
+    output = BytesIO()
+    Image.new("RGB", (48, 32), color).save(output, "JPEG")
+    return output.getvalue()
+
+
+class TuningTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="tarvideo-tune-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.args = SimpleNamespace(
+            autotune="force", tune_seconds=10, workers=None, encoder_threads=None,
+            read_mode="auto", gpu_sessions=None, chunk_seconds=None,
+            output=self.root, image_dir="camera/front", max_pixels=100_000_000,
+            font=None, font_size=14, repeat=15, output_fps=30,
+            source_fps=10, sample_fps=1, max_frames=36000,
+        )
+        self.info = ResourceInfo(8, 8 * GIB, [], [], [])
+        self.strategy = Strategy(4, 2, 1, 64 * MIB, GIB, GIB // 2,
+                                 self.root, 2, [], {"cpu_encoder": True, "memory_budget_bytes": 8 * GIB})
+        self.configs = [EncoderConfig(encoder="h264", quality=26, preset="veryfast", threads=2)]
+        self.sample = SimpleNamespace(payloads=[jpeg("red"), jpeg("blue")], report={
+            "status": "success", "target_images_seen": 300, "images": 2,
+            "archives_examined": 1, "header_seconds": 0.001, "read_seconds": 0.001,
+            "estimated_target_images_per_archive": 300,
+        })
+        self.logger = logging.getLogger("tuning-tests")
+
+    def call(self, decode=None, encode=None, sample=None, path_count=1000, read_report=None):
+        if decode is None:
+            def decode(payloads, workers, pixels, deadline, stop):
+                rate = {1: 100, 2: 500, 4: 4000, 8: 8000}.get(workers, 800)
+                return dict(success=True, images=16, elapsed_seconds=16 / rate,
+                            images_per_second=rate, timed_out=False, error=None)
+        if encode is None:
+            def encode(configs, frames, sessions, deadline, output_dir, *, external_cancel=None):
+                rate = 2000 if configs[0].threads >= 4 else 50
+                return dict(success=True, frames=24, elapsed_seconds=24 / rate,
+                            frames_per_second=rate, startup_seconds=0.001,
+                            mux_success=False, mux_seconds=None)
+        with patch("tarvideo.tuning.archive.sample_for_tuning", return_value=sample or self.sample) as sample_call, \
+                patch("tarvideo.tuning.archive.benchmark_read_modes", return_value=read_report or {"selected_mode": "sequential", "trials": [{"mode": "seek"}]}), \
+                patch("tarvideo.tuning._decode_benchmark", side_effect=decode), \
+                patch("tarvideo.tuning.encoder.benchmark_encoders", side_effect=encode):
+            result = tune_startup([self.root / f"{n}.tar" for n in range(path_count)], self.args,
+                                  self.configs, self.strategy, self.info, self.logger)
+        return result, sample_call
+
+    def test_joint_rates_choose_completion_time_winner_not_most_workers(self):
+        result, sampled = self.call()
+        self.assertEqual(result.strategy.decode_workers, 4)
+        self.assertEqual(result.strategy.encoder_threads, 4)
+        self.assertEqual(result.read_mode, "sequential")
+        self.assertEqual(result.configs[0].quality, 26)
+        self.assertEqual(result.configs[0].preset, "veryfast")
+        successful = [t for t in result.report["trials"] if t["success"]]
+        best = min(successful, key=lambda trial: trial["predicted_total_seconds"])
+        self.assertEqual(best["workers"], 4)
+        self.assertIn(result.chunk_frames, (60, 120, 300, 900))
+        self.assertEqual(result.report["sample"]["unique_jpegs"], 2)
+        self.assertTrue(result.report["sample"]["representative_frames_lazy"])
+        json.dumps(result.report)
+        # A camera may be stored after ten other 8MP image streams. Bound real
+        # bytes separately, while allowing metadata seeks over a large tar span.
+        self.assertEqual(sampled.call_args.kwargs["max_headers"], 8192)
+        self.assertEqual(sampled.call_args.kwargs["max_scan_bytes"], 16 * GIB)
+        self.assertLessEqual(sampled.call_args.kwargs["max_payload_bytes"], 32 * MIB)
+
+    def test_manual_workers_threads_read_mode_and_chunk_are_preserved(self):
+        self.args.workers = 3
+        self.args.encoder_threads = 2
+        self.args.read_mode = "seek"
+        self.args.chunk_seconds = 1.5
+        self.strategy = replace(self.strategy, decode_workers=3)
+        result, _ = self.call()
+        self.assertEqual((result.strategy.decode_workers, result.strategy.encoder_threads), (3, 2))
+        self.assertEqual(result.chunk_frames, 45)
+        self.assertEqual(result.read_mode, "seek")
+        self.assertEqual(result.max_decode_workers, 3)
+        self.assertTrue(all(t["workers"] == 3 and t["encoder_threads"] == 2 for t in result.report["trials"]))
+
+    def test_measured_sequential_gain_scales_header_cost_but_not_payload_reads(self):
+        self.sample.report.update(header_seconds=2.0, read_seconds=3.0)
+        result, _ = self.call(read_report={"selected_mode": "sequential", "chosen_from_trials": True,
+                                          "relative_improvement": 0.75, "trials": []})
+        self.assertEqual(result.report["io_model"]["header_time_factor"], 0.25)
+        # 1000 archives: header2*.25 + selected-payload read3 = 3500 seconds.
+        self.assertTrue(all(t["predicted_conversion_seconds"] >= 3500
+                            for t in result.report["trials"] if t["success"]))
+        self.assertTrue(result.report["read_benchmark"]["chosen_from_trials"])
+
+    def test_failed_or_invalid_fast_trials_are_not_selected(self):
+        def encode(configs, frames, sessions, deadline, directory, *, external_cancel=None):
+            if configs[0].threads == 4:
+                return dict(success=True, frames=24, elapsed_seconds=0.01,
+                            frames_per_second=math.inf, startup_seconds=0.001)
+            return dict(success=False, frames=0, elapsed_seconds=0, frames_per_second=0, error="probe failed")
+        def decode(payloads, workers, pixels, deadline, stop):
+            return dict(success=True, images=16, elapsed_seconds=0.000016,
+                        images_per_second=1_000_000, timed_out=False, error=None)
+        result, _ = self.call(decode=decode, encode=encode)
+        self.assertEqual(result.report["status"], "fallback")
+        self.assertEqual(result.strategy.decode_workers, self.strategy.decode_workers)
+        self.assertFalse(any(trial["success"] for trial in result.report["trials"]))
+
+    def test_keyboard_interrupt_cancels_joint_encoder_before_joining(self):
+        observed = threading.Event()
+        def decode(payloads, workers, pixels, deadline, stop):
+            raise KeyboardInterrupt()
+        def encode(configs, frames, sessions, deadline, directory, *, external_cancel=None):
+            if external_cancel.wait(0.5):
+                observed.set()
+            return dict(success=False, frames=0, elapsed_seconds=0.1,
+                        frames_per_second=0, error="cancelled")
+        start = time.monotonic()
+        with self.assertRaises(KeyboardInterrupt):
+            self.call(decode=decode, encode=encode)
+        self.assertTrue(observed.is_set())
+        self.assertLess(time.monotonic() - start, 0.5)
+
+    def test_absent_sample_returns_safe_plan(self):
+        sample = SimpleNamespace(payloads=[], report={"reason": "target beyond bounded scan"})
+        result, _ = self.call(sample=sample)
+        self.assertEqual(result.report["status"], "fallback")
+        self.assertEqual(result.strategy, self.strategy)
+        self.assertEqual(result.report["trials"], [])
+
+    def test_off_does_not_probe_or_write(self):
+        self.args.autotune = "off"
+        before = list(self.root.iterdir())
+        result, sample = self.call()
+        sample.assert_not_called()
+        self.assertEqual(result.report["status"], "disabled")
+        self.assertEqual(list(self.root.iterdir()), before)
+
+    def test_sampling_budget_exhaustion_does_not_start_trials(self):
+        self.args.tune_seconds = 0.01
+        result, _ = self.call()
+        self.assertEqual(result.report["status"], "partial")
+        self.assertEqual(result.report["trials"], [])
+        self.assertLess(result.report["elapsed_seconds"], 0.2)
+
+    def test_auto_stops_unrecoverable_short_job_search_but_force_keeps_exploring(self):
+        def encode(configs, frames, sessions, deadline, directory, *, external_cancel=None):
+            time.sleep(0.005)
+            return dict(success=True, frames=24, elapsed_seconds=0.00001,
+                        frames_per_second=2_400_000, startup_seconds=0.000001)
+        def decode(payloads, workers, pixels, deadline, stop):
+            return dict(success=True, images=16, elapsed_seconds=0.000016,
+                        images_per_second=1_000_000, timed_out=False, error=None)
+        self.args.autotune = "auto"
+        self.sample.report.update(header_seconds=1.0, read_seconds=1.0)
+        automatic, _ = self.call(decode=decode, encode=encode, path_count=1)
+        self.assertEqual(len(automatic.report["trials"]), 1)
+        self.assertIn("repay", automatic.report["early_stop_reason"])
+        self.assertGreater(automatic.report["estimated_trial_cost_seconds"], 0)
+        # A new output directory simulates a separate invocation.
+        self.args.output = self.root / "forced"
+        self.args.output.mkdir()
+        self.args.autotune = "force"
+        forced, _ = self.call(decode=decode, encode=encode, path_count=1)
+        self.assertGreater(len(forced.report["trials"]), 1)
+        self.assertNotIn("early_stop_reason", forced.report)
+
+    def test_gpu_sessions_are_measured_and_host_budget_recalculated(self):
+        self.configs = [EncoderConfig(encoder="hevc-nvenc", gpu=0), EncoderConfig(encoder="hevc-nvenc", gpu=1)]
+        self.strategy = replace(self.strategy, encoder_workers=2, max_cached_pages=3,
+                                cache_per_page_bytes=GIB // 3,
+                                resources={"cpu_encoder": False, "memory_budget_bytes": 8 * GIB})
+        def encode(configs, frames, sessions, deadline, directory, *, external_cancel=None):
+            rate = 3000 * sessions
+            return dict(success=True, frames=48 * sessions, elapsed_seconds=48 * sessions / rate,
+                        frames_per_second=rate, startup_seconds=0.001)
+        def decode(payloads, workers, pixels, deadline, stop):
+            return dict(success=True, images=16, elapsed_seconds=0.000016,
+                        images_per_second=1_000_000, timed_out=False, error=None)
+        result, _ = self.call(decode=decode, encode=encode)
+        self.assertEqual(len(result.configs), 4)
+        self.assertEqual(result.strategy.encoder_workers, 4)
+        self.assertEqual(result.strategy.max_cached_pages, 5)
+        self.assertEqual(result.strategy.cache_per_page_bytes, GIB // 5)
+        self.assertEqual(result.strategy.resources["encoder_reserve_bytes"], 4 * 128 * MIB)
+        self.assertEqual([c.gpu for c in result.configs], [0, 0, 1, 1])
+
+    def test_manual_sessions_apply_even_when_tuning_is_off(self):
+        self.args.autotune = "off"
+        self.args.gpu_sessions = 2
+        self.configs = [EncoderConfig(encoder="hevc-nvenc", gpu=0)]
+        self.strategy = replace(self.strategy, resources={"cpu_encoder": False, "memory_budget_bytes": 8 * GIB})
+        result, _ = self.call()
+        self.assertEqual(len(result.configs), 2)
+        self.assertEqual(result.report["selected"]["sessions_per_gpu"], 2)
+
+    def test_representative_frames_are_lazy_independent_and_change_over_time(self):
+        red = np.full((328, 480, 3), (200, 0, 0), dtype=np.uint8)
+        blue = np.full((328, 480, 3), (0, 0, 200), dtype=np.uint8)
+        frames = _RepresentativeFrames([red, blue], self.args)
+        first, next_state = frames[0], frames[15]
+        self.assertEqual(first.shape, (2160, 3840, 3))
+        self.assertFalse(np.array_equal(first[:328, 480:960], next_state[:328, 480:960]))
+        independent = frames[0]
+        first[:] = 0
+        self.assertTrue(np.any(independent))
+        self.assertLessEqual(len(frames.local.states), 2)
+
+
+class RuntimeControlTests(unittest.TestCase):
+    def window(self, controller, **kwargs):
+        event = None
+        for _ in range(3):
+            event = controller.observe(dict(samples=10, prepare_seconds=10, decode_wait_seconds=8,
+                                            read_seconds=1, **kwargs))
+        return event
+
+    def test_more_workers_need_measured_gain_and_regressions_roll_back(self):
+        controller = RuntimeController(2, 8)
+        event = self.window(controller)
+        self.assertEqual((event["old_workers"], event["new_workers"]), (2, 4))
+        event = self.window(controller)
+        self.assertEqual(event["action"], "rollback")
+        self.assertEqual(controller.workers, 2)
+
+    def test_faster_window_is_accepted_and_manual_pin_disables_changes(self):
+        controller = RuntimeController(2, 8)
+        self.window(controller)
+        for _ in range(3):
+            event = controller.observe(dict(samples=10, prepare_seconds=6, decode_wait_seconds=5, read_seconds=0.2))
+        self.assertEqual(event["action"], "accept")
+        self.assertEqual(controller.workers, 4)
+        pinned = RuntimeController(2, 8, manual=True)
+        for _ in range(20):
+            self.assertIsNone(pinned.observe(dict(samples=1, prepare_seconds=1, decode_wait_seconds=1)))
+        self.assertEqual(pinned.workers, 2)
+
+    def test_parallel_completion_bursts_have_same_window_score_as_even_completions(self):
+        burst = RuntimeController(2, 8)
+        even = RuntimeController(2, 8)
+        for seconds in (1.0, 0.0, 0.0):
+            burst_event = burst.observe(dict(samples=450, objective_seconds=seconds,
+                                            decode_wait_seconds=1, read_seconds=0.1))
+        for seconds in (1 / 3, 1 / 3, 1 / 3):
+            even_event = even.observe(dict(samples=450, objective_seconds=seconds,
+                                          decode_wait_seconds=1, read_seconds=0.1))
+        self.assertAlmostEqual(burst_event["score"], even_event["score"])
+        self.assertEqual(burst_event["new_workers"], even_event["new_workers"])
+
+    def test_pool_gate_resizes_and_never_exceeds_admitted_concurrency(self):
+        cancel = threading.Event()
+        pool = AdaptiveDecodePool(3, 1, cancel)
+        lock = threading.Lock()
+        release = threading.Event()
+        first = threading.Event()
+        all_started = threading.Event()
+        running = 0
+        def task():
+            nonlocal running
+            with lock:
+                running += 1
+                first.set()
+                if running == 3:
+                    all_started.set()
+            release.wait(3)
+            return 7
+        futures = [pool.submit(task) for _ in range(3)]
+        try:
+            self.assertTrue(first.wait(1))
+            self.assertFalse(all_started.wait(0.05))
+            pool.set_workers(3)
+            self.assertTrue(all_started.wait(1))
+            with self.assertRaises(ValueError):
+                pool.set_workers(4)
+        finally:
+            release.set()
+            pool.shutdown()
+        self.assertEqual([f.result() for f in futures], [7, 7, 7])
+
+    def test_pool_cancel_releases_admission_waiters(self):
+        cancel = threading.Event()
+        pool = AdaptiveDecodePool(2, 1, cancel)
+        started, release = threading.Event(), threading.Event()
+        def task():
+            started.set()
+            release.wait(2)
+            return 1
+        first = pool.submit(task)
+        self.assertTrue(started.wait(1))
+        second = pool.submit(task)
+        cancel.set()
+        release.set()
+        pool.shutdown(cancel_futures=True)
+        self.assertEqual(first.result(), 1)
+        with self.assertRaises(CancelledError):
+            second.result()
+
+
+if __name__ == "__main__":
+    unittest.main()
