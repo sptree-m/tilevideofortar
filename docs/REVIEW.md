@@ -117,3 +117,20 @@ Ubuntu、多コアCPU、RTX A6000×2、HDD上の非圧縮tarを対象に、先�
 [過去の比較記録](../examples/autotune-comparison/README.md) の外部経過時間約4.66%短縮は、今回の長時間改修前のソースを測った単回・CPU4・温まったキャッシュの例である。今回の再探索・ヘッダー読込・管理コスト改修の速度や、実HDD・A6000実機の性能値へ転用しない。今回のテスト・検証結果は [VALIDATION.md](VALIDATION.md) とテストログへ記録する。
 
 実装 `a95011a` について別担当が制御器・キャッシュ参照・最終パート登録・残量・設定世代の整合性を再確認し、全143テストが成功した。独立した900ページの模擬比較では、定常条件の失敗試行を抑える効果と、採用中設定では見えない候補改善の発見が遅れるトレードオフを確認した。この制約も検証記録へ記載し、全条件での最速保証とはしない。
+
+## Linux x86_64 リリースパッケージ
+
+先行仕様 `ecafd05` の [RELEASE.md](RELEASE.md) をレビューした後、利用者の追加指定によりFFmpeg／ffprobeも同梱する方針へ変更した。Python・NumPy・Pillow・日本語フォントとともに配布し、Ubuntu標準OSランタイムとGPU利用時のNVIDIAドライバーを対象機側の要件とする。
+
+| 論点・指摘 | 対応 |
+| --- | --- |
+| ビルドホストのglibcが新しく、Ubuntuで起動しない恐れ | 全ELFの必要ABI・CPU ISA・依存解決を検査。新しいホストのC++ runtimeを混入させず、対応範囲のOS標準runtimeを使う構成も明記 |
+| PyInstallerのライブラリ探索設定が別コマンドを壊す | 子環境のコピーだけで元の探索値を復元し、FFmpeg・ffprobe・nvidia-smiへ適用 |
+| PATHに古いFFmpegがあると同梱版が使われない | frozen実行はexeの場所を基準に同梱binを選ぶ。明示 `--ffmpeg` を優先し、欠落時は別ツールへ黙って切り替えない |
+| 変換途中までffprobe不足に気付けない | 起動時にffprobeも実行確認。入力不要の `--check-env` で画像・日本語・短い4K圧縮とコピー結合を事前検査 |
+| 配布先に日本語フォントがない | 明示font、同梱font、既存systemfontの優先順をテスト。別cwdと読み取り専用の配置も確認 |
+| build中の編集やcommitでbinaryとsourceがずれる | 取得済みcommitから一時snapshotを作り、同じcommitのsourceを同梱。未検査のreleaseを作る省略経路は設けない |
+| 同じFFmpeg/ffprobeでもCopyright年は違う | 版トークンを比較し、vendor binaryのSHA256もmanifestと照合 |
+| Pythonがなくてもhelpだけ成功して実変換が壊れる恐れ | 偽のPATHツールが使われないこと、同梱版だけでの実動画・分割・ENDED・CSV・readonly配置をrelease smokeで検証 |
+
+同梱第三者ライセンス、上流ビルド・ソース情報、版、ABI報告、SHA256を残す。OS実動試験と静的ABI検査、GPU実機とCPU試験は区別して記録する。
