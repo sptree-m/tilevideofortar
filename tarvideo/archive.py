@@ -34,6 +34,71 @@ class ResourceError(RuntimeError):
 
 
 @dataclass
+class ProbeSample:
+    """Bounded real JPEG sequence and raw-I/O calibration regions."""
+    payloads: list[bytes]
+    report: dict
+    io_regions: list[tuple[Path, int, int]] = field(default_factory=list)
+
+
+class _ProbeLimit(RuntimeError):
+    pass
+
+
+class _ProbeFile:
+    """Bound tar parser I/O, including oversized/nested PAX metadata records."""
+    def __init__(self, source, deadline, scan_limit, header_limit, payload_limit):
+        self.source = source
+        self.deadline = deadline
+        self.scan_limit = scan_limit
+        self.header_limit = header_limit
+        self.payload_limit = payload_limit
+        self.header_reads = 0
+        self.bytes_read = 0
+        self.payload_read_bytes = 0
+        self.highwater = 0
+        self.phase = "header"
+
+    def __getattr__(self, name):
+        return getattr(self.source, name)
+
+    def check(self):
+        if time.monotonic() >= self.deadline:
+            raise _ProbeLimit("deadline")
+
+    def seek(self, offset, whence=0):
+        self.check()
+        if whence not in (0, 1):
+            raise _ProbeLimit("unsupported_metadata_seek")
+        target = offset if whence == 0 else self.source.tell() + offset
+        if not 0 <= target <= self.scan_limit:
+            raise _ProbeLimit("scan_byte_limit")
+        self.highwater = max(self.highwater, target)
+        return self.source.seek(target)
+
+    def read(self, size=-1):
+        self.check()
+        position = self.source.tell()
+        if size < 0 or position + size > self.scan_limit:
+            raise _ProbeLimit("scan_byte_limit")
+        if self.phase == "header":
+            if size > 1024 * 1024:
+                raise _ProbeLimit("metadata_record_limit")
+            if size == tarfile.BLOCKSIZE and position % tarfile.BLOCKSIZE == 0:
+                if self.header_reads >= self.header_limit:
+                    raise _ProbeLimit("header_limit")
+                self.header_reads += 1
+        elif self.payload_read_bytes + size > self.payload_limit:
+            raise _ProbeLimit("payload_byte_limit")
+        data = self.source.read(size)
+        self.bytes_read += len(data)
+        if self.phase == "payload":
+            self.payload_read_bytes += len(data)
+        self.highwater = max(self.highwater, position + len(data))
+        return data
+
+
+@dataclass
 class PreparedClip:
     path: Path
     cache_path: Path
@@ -45,11 +110,60 @@ class PreparedClip:
     error_count: int = 0
     physical_reads: int = 0
     peak_pending_bytes: int = 0
+    # Per-clip reader/writer wall times and application-level bytes. These can
+    # be summed over a page. Decode waiting is the reader's blocked wall time,
+    # not aggregate CPU time of overlapping decode workers.
+    header_seconds: float = 0.0
+    read_seconds: float = 0.0
+    decode_wait_seconds: float = 0.0
+    cache_write_seconds: float = 0.0
+    read_bytes: int = 0
+    header_count: int = 0
 
     def add_error(self, message: str) -> None:
         self.error_count += 1
         if len(self.errors) < MAX_RECORDED_ERRORS:
             self.errors.append(message)
+
+
+class _ReadModeFile:
+    """Replace forward seeks with bounded discard reads when requested.
+
+    Bytes count application reads, including discarded bytes; kernel read-ahead
+    and the OS page cache are intentionally outside this measurement.
+    """
+    block_size = 1024 * 1024
+
+    def __init__(self, source, mode="seek", cancel=None):
+        if mode not in {"seek", "sequential"}:
+            raise ValueError("read_mode must be 'seek' or 'sequential'")
+        self.source = source
+        self.mode = mode
+        self.cancel = cancel
+        self.bytes_read = 0
+
+    def __getattr__(self, name):
+        return getattr(self.source, name)
+
+    def read(self, size=-1):
+        _check_cancel(self.cancel)
+        data = self.source.read(size)
+        self.bytes_read += len(data)
+        return data
+
+    def seek(self, offset, whence=0):
+        if self.mode != "sequential" or whence == 2:
+            return self.source.seek(offset, whence)
+        current = self.source.tell()
+        target = offset if whence == 0 else current + offset
+        if target <= current:
+            return self.source.seek(target)
+        while current < target:
+            data = self.read(min(self.block_size, target - current))
+            if not data:
+                return self.source.seek(target)
+            current += len(data)
+        return current
 
 
 def natural_key(value: object) -> tuple:
@@ -191,6 +305,7 @@ def _prepare_page(
     decode_pool,
     pending_bytes,
     cache_limit_bytes,
+    read_mode="seek",
 ):
     """One reader, parallel decoders, and one cache writer for a bounded page.
 
@@ -200,6 +315,8 @@ def _prepare_page(
     """
     prefix = _validate_preparation(image_dir, source_fps, sample_fps, max_member_bytes,
                                    max_pixels, pending_bytes, cache_limit_bytes)
+    if read_mode not in {"seek", "sequential"}:
+        raise ValueError("read_mode must be 'seek' or 'sequential'")
     _check_cancel(cancel)
     owned_pool = decode_pool is None
     if owned_pool:
@@ -207,7 +324,10 @@ def _prepare_page(
                                          thread_name_prefix="tarvideo-jpeg")
     # Besides the payload-byte budget, cap the number of completed RGB results.
     # Tiny JPEGs must not allow an unbounded number of 472-KB decoded frames.
-    max_jobs = max(1, 2 * getattr(decode_pool, "_max_workers", 1))
+    def max_jobs():
+        # The adaptive pool proxy may change its current worker count while a
+        # page is being read. Re-evaluate the queue bound on every submission.
+        return max(1, 2 * getattr(decode_pool, "_max_workers", 1))
     pending = {}
     pending_size = 0
     peak_pending = 0
@@ -226,7 +346,11 @@ def _prepare_page(
         if reader_done[index] and jobs_per_clip[index] == 0:
             output = outputs.pop(index, None)
             if output is not None:
-                output.close()  # Flush failures are output failures, not bad input.
+                write_start = time.monotonic()
+                try:
+                    output.close()  # Flush failures are output failures, not bad input.
+                finally:
+                    clips[index].cache_write_seconds += time.monotonic() - write_start
             if clips[index].elapsed_seconds == 0:
                 clips[index].elapsed_seconds = time.monotonic() - started[index]
 
@@ -234,20 +358,30 @@ def _prepare_page(
         if len(frame) != FRAME_BYTES:
             raise RuntimeError("decoder returned an invalid thumbnail frame size")
         output = outputs[index]
-        output.seek(sample_index * FRAME_BYTES)
-        written = output.write(frame)
+        write_start = time.monotonic()
+        try:
+            output.seek(sample_index * FRAME_BYTES)
+            written = output.write(frame)
+        finally:
+            clips[index].cache_write_seconds += time.monotonic() - write_start
         if written != FRAME_BYTES:
             raise OSError("short thumbnail cache write")
 
-    def reap(block=False):
+    def reap(block=False, wait_owner=None):
         nonlocal pending_size
         if not pending:
             return
         _check_cancel(cancel)
         done = {future for future in pending if future.done()}
+        wait_started = time.monotonic()
+        waited = False
         while block and not done:
+            waited = True
             _check_cancel(cancel)
             done, _ = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
+        if waited:
+            owner = wait_owner if wait_owner is not None else min(pending[future][0] for future in done)
+            clips[owner].decode_wait_seconds += time.monotonic() - wait_started
         # Stable error ordering within each completed group simplifies diagnostics.
         for future in sorted(done, key=lambda item: pending[item][:2]):
             index, sample_index, member_name, byte_count = pending.pop(future)
@@ -282,18 +416,25 @@ def _prepare_page(
             reader_done.append(False)
             jobs_per_clip.append(0)
             archive = None
+            measured_file = None
             try:
                 if not path.name.lower().endswith(ARCHIVE_SUFFIXES):
                     clip.add_error("unsupported archive: only uncompressed .tar files are supported")
                     continue
                 members = []
+                header_started = time.monotonic()
                 try:
                     archive = tarfile.open(path, mode="r:")
+                    initial_read_bytes = archive.fileobj.tell()
+                    measured_file = _ReadModeFile(archive.fileobj, read_mode, cancel)
+                    measured_file.bytes_read = initial_read_bytes
+                    archive.fileobj = measured_file
                     while True:
                         _check_cancel(cancel)
                         member = archive.next()
                         if member is None:
                             break
+                        clip.header_count += 1
                         name = _member_name(member, prefix)
                         if name is not None:
                             members.append((name, member))
@@ -303,6 +444,8 @@ def _prepare_page(
                 except ARCHIVE_READ_ERRORS + (ValueError,) as exc:
                     clip.add_error(f"archive read failed: {exc}")
                     continue
+                finally:
+                    clip.header_seconds += time.monotonic() - header_started
 
                 members.sort(key=lambda item: (natural_key(item[0]), item[1].offset))
                 clip.image_count = len(members)
@@ -321,10 +464,14 @@ def _prepare_page(
                         "sample-fps / source clip length"
                     )
                 cache_bytes += required
-                output = cache_path.open("w+b")
-                outputs[index] = output
-                created_files.append(cache_path)
-                output.truncate(required)
+                write_start = time.monotonic()
+                try:
+                    output = cache_path.open("w+b")
+                    outputs[index] = output
+                    created_files.append(cache_path)
+                    output.truncate(required)
+                finally:
+                    clip.cache_write_seconds += time.monotonic() - write_start
 
                 # Sample slots remain in natural temporal order, but HDD reads
                 # progress forward through physical tar offsets after one rewind.
@@ -343,10 +490,12 @@ def _prepare_page(
                             f"exceeding pending JPEG budget {pending_bytes}; increase the pending "
                             "byte budget (or reduce the input image size)"
                         )
-                    while pending and (pending_size + member.size > pending_bytes or len(pending) >= max_jobs):
-                        reap(block=True)
+                    while pending and (pending_size + member.size > pending_bytes or len(pending) >= max_jobs()):
+                        reap(block=True, wait_owner=index)
                     reap()
                     _check_cancel(cancel)
+                    read_start = time.monotonic()
+                    read_error = None
                     try:
                         extracted = archive.extractfile(member)
                         if extracted is None:
@@ -357,7 +506,11 @@ def _prepare_page(
                         if len(payload) != member.size:
                             raise ValueError(f"truncated member: expected {member.size}, got {len(payload)}")
                     except image_errors as exc:
-                        clip.add_error(f"{member.name}: {exc}")
+                        read_error = exc
+                    finally:
+                        clip.read_seconds += time.monotonic() - read_start
+                    if read_error is not None:
+                        clip.add_error(f"{member.name}: {read_error}")
                         write_frame(index, sample_index, error_frame)
                         continue
                     future = decode_pool.submit(decode, payload)
@@ -370,6 +523,8 @@ def _prepare_page(
                     del payload
                     reap()
             finally:
+                if measured_file is not None:
+                    clip.read_bytes = measured_file.bytes_read
                 if archive is not None:
                     archive.close()
                 reader_done[index] = True
@@ -422,6 +577,7 @@ def prepare_page(
     decode_pool: ThreadPoolExecutor | None = None,
     pending_bytes: int = 512 * 1024 ** 2,
     cache_limit_bytes: int = 2 * 1024 ** 3,
+    read_mode: str = "seek",
 ) -> list[PreparedClip]:
     """Read tar files one at a time and decode selected images concurrently."""
     _validate_preparation(image_dir, source_fps, sample_fps, max_member_bytes,
@@ -431,7 +587,7 @@ def prepare_page(
     cache_dir.mkdir(parents=True, exist_ok=True)
     pairs = [(Path(path), cache_dir / f"clip_{index:04d}.rgb") for index, path in enumerate(paths)]
     return _prepare_page(pairs, image_dir, source_fps, sample_fps, max_member_bytes,
-                         max_pixels, cancel, decode_pool, pending_bytes, cache_limit_bytes)
+                         max_pixels, cancel, decode_pool, pending_bytes, cache_limit_bytes, read_mode)
 
 
 def prepare_clip(
@@ -443,8 +599,283 @@ def prepare_clip(
     max_member_bytes: int = 268435456,
     max_pixels: int = 100000000,
     cancel=None,
+    read_mode: str = "seek",
 ) -> PreparedClip:
     """Compatibility wrapper preserving the caller's exact cache pathname."""
     return _prepare_page([(Path(path), Path(cache_path))], image_dir, source_fps,
                          sample_fps, max_member_bytes, max_pixels, cancel,
-                         None, 512 * 1024 ** 2, 2 * 1024 ** 3)[0]
+                         None, 512 * 1024 ** 2, 2 * 1024 ** 3, read_mode)[0]
+
+
+def _probe_regions(offset_groups, span_limit=8 * 1024 ** 2, max_regions=2):
+    regions, headers = [], []
+    for path, offsets in offset_groups:
+        group = []
+        for offset in sorted(set(offsets)):
+            if group and offset + 512 - group[0] > span_limit:
+                if len(group) >= 2:
+                    regions.append((path, group[0], group[-1] + 512))
+                    headers.append(group)
+                    if len(regions) >= max_regions:
+                        return regions, headers
+                group = []
+            group.append(offset)
+        if len(group) >= 2:
+            regions.append((path, group[0], group[-1] + 512))
+            headers.append(group)
+            if len(regions) >= max_regions:
+                break
+    return regions, headers
+
+
+def sample_for_tuning(
+    paths,
+    image_dir,
+    deadline,
+    max_payload_bytes=32 * 1024 ** 2,
+    max_images=16,
+    max_headers=2048,
+    max_scan_bytes=256 * 1024 ** 2,
+    logger=None,
+) -> ProbeSample:
+    """Collect real target-camera JPEGs without unbounded archive indexing.
+
+    Every tenth target JPEG encountered contributes to a temporal sequence.
+    Kept JPEGs are returned in natural filename order. A bounded scan may not
+    reach a camera stored late in the tar; that is a reported fallback, never a
+    reason to scan the entire dataset or substitute a different camera.
+    """
+    prefix = normalize_image_dir(image_dir)
+    if not prefix:
+        raise ValueError("image-dir must select one camera folder")
+    if min(max_payload_bytes, max_images, max_headers, max_scan_bytes) <= 0:
+        raise ValueError("tuning sample limits must be positive")
+    if not math.isfinite(deadline):
+        raise ValueError("tuning deadline must be finite")
+    started = time.monotonic()
+    report = dict(status="fallback", reason="no_target_jpegs", cache_state="uncontrolled",
+                  elapsed_seconds=0.0, header_seconds=0.0, read_seconds=0.0,
+                  header_count=0, header_reads=0, read_bytes=0, payload_bytes=0,
+                  payload_read_bytes=0, scan_bytes=0, images=0, archives_examined=0,
+                  archives_completed=0, target_images_seen=0, target_jpegs_seen=0,
+                  estimated_target_images_per_archive=None, count_complete=False,
+                  limits=dict(payload_bytes=max_payload_bytes, images=max_images,
+                              headers=max_headers, scan_bytes=max_scan_bytes), diagnostics=[])
+    collected = []
+    offset_groups = []
+    completed_counts = []
+    stop = False
+    for path_index, path in enumerate(paths):
+        if time.monotonic() >= deadline:
+            report["reason"] = "deadline"
+            break
+        if report["header_reads"] >= max_headers or report["scan_bytes"] >= max_scan_bytes:
+            report["reason"] = "scan_budget"
+            break
+        path = Path(path)
+        if not path.name.lower().endswith(ARCHIVE_SUFFIXES):
+            continue
+        report["archives_examined"] += 1
+        measured = None
+        offsets = []
+        target_count, jpeg_count = 0, 0
+        archive_complete = False
+        try:
+            with path.open("rb") as source:
+                measured = _ProbeFile(source, deadline,
+                                      max_scan_bytes - report["scan_bytes"],
+                                      max_headers - report["header_reads"],
+                                      max_payload_bytes - report["payload_read_bytes"])
+                header_start = time.monotonic()
+                try:
+                    archive = tarfile.open(fileobj=measured, mode="r:")
+                finally:
+                    report["header_seconds"] += time.monotonic() - header_start
+                with archive:
+                    while True:
+                        header_start = time.monotonic()
+                        measured.phase = "header"
+                        try:
+                            member = archive.next()
+                        finally:
+                            report["header_seconds"] += time.monotonic() - header_start
+                        if member is None:
+                            archive_complete = True
+                            break
+                        report["header_count"] += 1
+                        offsets.append(member.offset)
+                        name = _member_name(member, prefix)
+                        archive.members.clear()
+                        if name is None:
+                            continue
+                        target_count += 1
+                        if PurePosixPath(name).suffix.lower() not in {".jpg", ".jpeg"}:
+                            continue
+                        jpeg_count += 1
+                        if (jpeg_count - 1) % 10:
+                            continue
+                        remaining_payload = max_payload_bytes - report["payload_read_bytes"] - measured.payload_read_bytes
+                        if member.size <= 0 or member.size > remaining_payload or member.sparse is not None:
+                            if len(report["diagnostics"]) < 16:
+                                report["diagnostics"].append(f"JPEG not sampled (size/budget): {member.name}")
+                            continue
+                        measured.phase = "payload"
+                        read_start = time.monotonic()
+                        try:
+                            image = archive.extractfile(member)
+                            if image is None:
+                                continue
+                            blocks, remaining = [], member.size
+                            with image:
+                                while remaining:
+                                    measured.check()
+                                    block = image.read(min(1024 * 1024, remaining))
+                                    if not block:
+                                        raise tarfile.ReadError("truncated sampled JPEG")
+                                    blocks.append(block)
+                                    remaining -= len(block)
+                            payload = b"".join(blocks)
+                            if payload.startswith(b"\xff\xd8"):
+                                collected.append((path_index, name, member.offset, payload))
+                            elif len(report["diagnostics"]) < 16:
+                                report["diagnostics"].append(f"invalid JPEG signature: {member.name}")
+                        finally:
+                            report["read_seconds"] += time.monotonic() - read_start
+                            measured.phase = "header"
+                        if len(collected) >= max_images:
+                            report["reason"] = "image_limit"
+                            stop = True
+                            break
+                        if report["payload_read_bytes"] + measured.payload_read_bytes >= max_payload_bytes:
+                            report["reason"] = "payload_byte_limit"
+                            stop = True
+                            break
+        except _ProbeLimit as exc:
+            report["reason"] = str(exc)
+            stop = True
+        except ARCHIVE_READ_ERRORS + (ValueError, RecursionError) as exc:
+            if len(report["diagnostics"]) < 16:
+                report["diagnostics"].append(f"{path.name}: {type(exc).__name__}: {exc}")
+            report["reason"] = "input_error"
+        finally:
+            report["target_images_seen"] += target_count
+            report["target_jpegs_seen"] += jpeg_count
+            if measured is not None:
+                report["header_reads"] += measured.header_reads
+                report["read_bytes"] += measured.bytes_read
+                report["payload_read_bytes"] += measured.payload_read_bytes
+                report["scan_bytes"] += measured.highwater
+            offset_groups.append((path, offsets))
+            if archive_complete:
+                report["archives_completed"] += 1
+                completed_counts.append(target_count)
+        if stop:
+            break
+    collected.sort(key=lambda item: (item[0], natural_key(item[1]), item[2]))
+    payloads = [item[3] for item in collected]
+    regions, region_headers = _probe_regions(offset_groups)
+    report["region_header_offsets"] = region_headers
+    report["images"] = len(payloads)
+    report["payload_bytes"] = sum(map(len, payloads))
+    report["count_complete"] = bool(completed_counts) and report["archives_completed"] == report["archives_examined"]
+    if completed_counts:
+        report["estimated_target_images_per_archive"] = sum(completed_counts) / len(completed_counts)
+    if payloads:
+        report["status"] = "sampled"
+        if report["reason"] == "no_target_jpegs":
+            report["reason"] = "bounded_sequence_collected"
+    report["elapsed_seconds"] = time.monotonic() - started
+    if logger is not None:
+        logger.info("JPEG tuning sample: %s, images=%d headers=%d scan_bytes=%d cache=uncontrolled",
+                    report["reason"], len(payloads), report["header_count"], report["scan_bytes"])
+    return ProbeSample(payloads, report, regions)
+
+
+def benchmark_read_modes(sample: ProbeSample, deadline) -> dict:
+    """Compare bounded real forward header seeks against read-and-discard.
+
+    Region order is fixed, but candidate order alternates between disjoint
+    regions. This reduces first/second-order bias without claiming cold-cache
+    measurements. No OS cache is flushed and input files are never modified.
+    """
+    started = time.monotonic()
+    result = dict(selected_mode="seek", chosen_mode="seek", reason="no_comparable_regions",
+                  cache_state="uncontrolled", trials=[], elapsed_seconds=0.0,
+                  byte_limit=32 * 1024 ** 2, chosen_from_trials=False,
+                  trial_order="alternated_by_disjoint_region")
+    total_bytes = 0
+    paired = {"seek": 0.0, "sequential": 0.0}
+    pairs = 0
+    any_failed = False
+    header_sets = sample.report.get("region_header_offsets", [])
+    for index, (path, start, end) in enumerate(sample.io_regions[:2]):
+        if time.monotonic() >= deadline:
+            result["reason"] = "deadline"
+            break
+        if start < 0 or end <= start or end - start > 8 * 1024 ** 2:
+            continue
+        offsets = header_sets[index] if index < len(header_sets) else [start, max(start, end - 512)]
+        offsets = sorted(set(offset for offset in offsets if start <= offset <= end - 512))
+        if len(offsets) < 2:
+            continue
+        region_results = {}
+        modes = ("seek", "sequential") if index % 2 == 0 else ("sequential", "seek")
+        for mode in modes:
+            trial = dict(mode=mode, region=index, status="failed", elapsed_seconds=0.0,
+                         bytes=0, header_reads=0, cache_state="uncontrolled", error=None)
+            trial_started = time.monotonic()
+            try:
+                if time.monotonic() >= deadline:
+                    raise _ProbeLimit("deadline")
+                with Path(path).open("rb") as source:
+                    source.seek(start)
+                    for offset in offsets:
+                        if time.monotonic() >= deadline:
+                            raise _ProbeLimit("deadline")
+                        if mode == "seek":
+                            source.seek(offset)
+                        else:
+                            while source.tell() < offset:
+                                if time.monotonic() >= deadline:
+                                    raise _ProbeLimit("deadline")
+                                count = min(1024 * 1024, offset - source.tell())
+                                if total_bytes + count > result["byte_limit"]:
+                                    raise _ProbeLimit("read_byte_limit")
+                                data = source.read(count)
+                                trial["bytes"] += len(data)
+                                total_bytes += len(data)
+                                if len(data) != count:
+                                    raise OSError("short sequential calibration read")
+                        if total_bytes + 512 > result["byte_limit"]:
+                            raise _ProbeLimit("read_byte_limit")
+                        data = source.read(512)
+                        trial["bytes"] += len(data)
+                        total_bytes += len(data)
+                        if len(data) != 512:
+                            raise OSError("short calibration header read")
+                        trial["header_reads"] += 1
+                trial["status"] = "success"
+            except (OSError, ValueError, _ProbeLimit) as exc:
+                trial["error"] = f"{type(exc).__name__}: {exc}"
+                any_failed = True
+            trial["elapsed_seconds"] = time.monotonic() - trial_started
+            result["trials"].append(trial)
+            region_results[mode] = trial
+        if all(region_results[mode]["status"] == "success" for mode in ("seek", "sequential")):
+            pairs += 1
+            for mode in paired:
+                paired[mode] += region_results[mode]["elapsed_seconds"]
+    if pairs and not any_failed and paired["seek"] > 0:
+        improvement = 1 - paired["sequential"] / paired["seek"]
+        result["relative_improvement"] = improvement
+        result["paired_regions"] = pairs
+        result["chosen_from_trials"] = True
+        if improvement >= 0.15:
+            result.update(selected_mode="sequential", chosen_mode="sequential", reason="measured_at_least_15_percent_faster")
+        else:
+            result["reason"] = "seek_default_below_15_percent_improvement"
+    elif any_failed:
+        result["reason"] = "failed_or_incomplete_trials_fallback_seek"
+    result["read_bytes"] = total_bytes
+    result["elapsed_seconds"] = time.monotonic() - started
+    return result

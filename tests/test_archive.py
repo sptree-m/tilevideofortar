@@ -8,6 +8,7 @@ from pathlib import Path
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -461,6 +462,174 @@ class PagePreparationTests(unittest.TestCase):
                 release.set()
             with self.assertRaises(CancelledError):
                 prepared.result(timeout=10)
+
+
+class ReadModeAndTuningTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+
+    def tar(self, members, name="input.tar"):
+        path = self.root / name
+        with tarfile.open(path, "w") as output:
+            for name, payload in members:
+                member = tarfile.TarInfo(name)
+                member.size = len(payload)
+                output.addfile(member, io.BytesIO(payload))
+        return path
+
+    @staticmethod
+    def jpeg(value):
+        output = io.BytesIO()
+        Image.new("RGB", (64, 48), (value, 10, 20)).save(output, format="JPEG")
+        return output.getvalue()
+
+    def test_read_modes_preserve_output_and_forward_member_order(self):
+        path = self.tar([
+            item for index in reversed(range(21)) for item in (
+                (f"camera/rear/{index}.jpg", b"ignored camera" * 1000),
+                (f"camera/front/{index}.jpg", self.jpeg(index + 30)),
+            )
+        ])
+        original_extract = tarfile.TarFile.extractfile
+        results = []
+        for mode in ("seek", "sequential"):
+            with mock.patch.object(tarfile.TarFile, "extractfile", autospec=True,
+                                   side_effect=original_extract) as extracted:
+                clip = archive_module.prepare_page([path], "camera/front", self.root / mode,
+                                                   read_mode=mode)[0]
+            positions = [call.args[1].offset_data for call in extracted.call_args_list]
+            self.assertEqual(positions, sorted(positions))
+            self.assertTrue(all(call.args[1].name.startswith("camera/front/") for call in extracted.call_args_list))
+            self.assertEqual((clip.header_count, clip.sample_count, clip.valid_count), (42, 3, 3))
+            self.assertEqual(clip.errors, [])
+            for field in ("header_seconds", "read_seconds", "decode_wait_seconds", "cache_write_seconds"):
+                self.assertGreaterEqual(getattr(clip, field), 0)
+            self.assertGreater(clip.read_bytes, 3 * len(self.jpeg(40)))
+            results.append(clip)
+        self.assertEqual(results[0].cache_path.read_bytes(), results[1].cache_path.read_bytes())
+        self.assertGreater(results[1].read_bytes, results[0].read_bytes)
+
+    def test_invalid_read_mode_is_rejected(self):
+        path = self.tar([("camera/front/0.jpg", self.jpeg(40))])
+        with self.assertRaisesRegex(ValueError, "read_mode"):
+            prepare_clip(path, "camera/front", self.root / "bad.rgb", read_mode="unknown")
+
+    def test_queue_bound_reads_current_dynamic_pool_size(self):
+        path = self.tar([(f"camera/front/{index}.jpg", self.jpeg(index + 40)) for index in range(8)])
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            class PoolProxy:
+                reads = 0
+
+                @property
+                def _max_workers(self):
+                    self.reads += 1
+                    return 1 if self.reads < 2 else 2
+
+                def submit(self, *args, **kwargs):
+                    return executor.submit(*args, **kwargs)
+            proxy = PoolProxy()
+            clip = archive_module.prepare_page([path], "camera/front", self.root / "dynamic",
+                                               source_fps=1, sample_fps=1, decode_pool=proxy)[0]
+        self.assertEqual(clip.valid_count, 8)
+        self.assertGreater(proxy.reads, 1)
+
+    def test_sampling_keeps_bounded_target_jpeg_sequence(self):
+        members = []
+        expected = {}
+        for index in reversed(range(21)):
+            payload = self.jpeg(index + 30)
+            expected[index] = payload
+            members.extend([(f"camera/front/{index}.jpg", payload),
+                            (f"camera/front_left/{index}.jpg", b"not JPEG"),
+                            (f"camera/rear/{index}.jpg", b"other camera")])
+        path = self.tar(members)
+        sample = archive_module.sample_for_tuning([path], "camera/front", time.monotonic() + 3,
+                                                  max_images=2, max_payload_bytes=4096)
+        self.assertEqual(sample.payloads, [expected[10], expected[20]])
+        self.assertEqual(sample.report["images"], 2)
+        self.assertEqual(sample.report["target_jpegs_seen"], 11)
+        self.assertLessEqual(sample.report["payload_read_bytes"], 4096)
+        self.assertEqual(sample.report["cache_state"], "uncontrolled")
+        self.assertFalse(sample.report["count_complete"])
+        self.assertIsNone(sample.report["estimated_target_images_per_archive"])
+
+    def test_sampling_header_and_scan_limits_stop_before_late_camera(self):
+        path = self.tar([(f"camera/rear/{index}.jpg", b"x" * 8192) for index in range(8)] +
+                        [("camera/front/0.jpg", self.jpeg(40))])
+        for limits, expected_reason in (({"max_headers": 3}, "header_limit"),
+                                        ({"max_scan_bytes": 4096}, "scan_byte_limit")):
+            with self.subTest(limits=limits):
+                sample = archive_module.sample_for_tuning([path], "camera/front", time.monotonic() + 3, **limits)
+                self.assertEqual(sample.payloads, [])
+                self.assertEqual(sample.report["status"], "fallback")
+                self.assertEqual(sample.report["reason"], expected_reason)
+                self.assertLessEqual(sample.report["header_reads"], limits.get("max_headers", 2048))
+                self.assertLessEqual(sample.report["scan_bytes"], limits.get("max_scan_bytes", 256 * 1024 ** 2))
+
+    def test_sampling_payload_limit_does_not_read_oversized_jpeg(self):
+        path = self.tar([("camera/front/0.jpg", self.jpeg(40))])
+        sample = archive_module.sample_for_tuning([path], "camera/front", time.monotonic() + 3,
+                                                  max_payload_bytes=16)
+        self.assertEqual(sample.payloads, [])
+        self.assertEqual(sample.report["payload_read_bytes"], 0)
+        self.assertTrue(sample.report["diagnostics"])
+
+    def test_sampling_expired_deadline_does_not_open_input(self):
+        with mock.patch.object(Path, "open", side_effect=AssertionError("unexpected input open")):
+            sample = archive_module.sample_for_tuning([self.root / "input.tar"], "camera/front", time.monotonic() - 1)
+        self.assertEqual(sample.payloads, [])
+        self.assertEqual(sample.report["reason"], "deadline")
+        self.assertEqual(sample.report["read_bytes"], 0)
+
+    def test_sampling_oversized_pax_metadata_is_bounded(self):
+        path = self.root / "metadata.tar"
+        header = tarfile.TarInfo("pax")
+        header.type = tarfile.XHDTYPE
+        header.size = 2 * 1024 ** 2
+        path.write_bytes(header.tobuf(format=tarfile.USTAR_FORMAT) + b"x" * 512)
+        sample = archive_module.sample_for_tuning([path], "camera/front", time.monotonic() + 3)
+        self.assertEqual(sample.payloads, [])
+        self.assertEqual(sample.report["reason"], "metadata_record_limit")
+        self.assertLessEqual(sample.report["read_bytes"], 1024)
+
+    def test_read_mode_benchmark_alternates_order_and_keeps_default_for_small_difference(self):
+        path = self.root / "ranges.tar"
+        path.write_bytes(b"x" * 16384)
+        sample = archive_module.ProbeSample([], {"region_header_offsets": [[0, 4096], [8192, 12288]]},
+                                            [(path, 0, 4608), (path, 8192, 12800)])
+        payload = path.read_bytes()
+        for discard_delay, expected_mode in ((0.003, "sequential"), (0.009, "seek")):
+            with self.subTest(discard_delay=discard_delay):
+                clock = [0.0]
+
+                class TimedReader(io.BytesIO):
+                    def seek(self, offset, whence=0):
+                        target = offset if whence == 0 else self.tell() + offset
+                        if target != self.tell():
+                            clock[0] += 0.01
+                        return super().seek(offset, whence)
+
+                    def read(self, size=-1):
+                        clock[0] += discard_delay if size > 512 else 0.001
+                        return super().read(size)
+
+                with mock.patch.object(Path, "open", side_effect=lambda *args, **kwargs: TimedReader(payload)), \
+                     mock.patch("tarvideo.archive.time.monotonic", side_effect=lambda: clock[0]):
+                    report = archive_module.benchmark_read_modes(sample, 100)
+                self.assertEqual(report["selected_mode"], expected_mode)
+                self.assertEqual([trial["mode"] for trial in report["trials"]],
+                                 ["seek", "sequential", "sequential", "seek"])
+                self.assertEqual(report["cache_state"], "uncontrolled")
+                self.assertLessEqual(report["read_bytes"], report["byte_limit"])
+
+    def test_failed_read_mode_trials_are_not_selected_as_a_winner(self):
+        sample = archive_module.ProbeSample([], {}, [(self.root / "missing.tar", 0, 4096)])
+        report = archive_module.benchmark_read_modes(sample, time.monotonic() + 3)
+        self.assertEqual(report["selected_mode"], "seek")
+        self.assertFalse(report["chosen_from_trials"])
+        self.assertTrue(all(trial["status"] == "failed" for trial in report["trials"]))
 
 
 if __name__ == "__main__":
