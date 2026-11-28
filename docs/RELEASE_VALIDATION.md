@@ -1,0 +1,20 @@
+# Linux x86_64 配布版1.0.0の検証
+
+2026-11-28。配布版はPython 3.12、NumPy 2.3.5、Pillow 12.0.0、日本語Notoフォント、専用ビルドのFFmpeg／ffprobe 7.1.5を同梱する。FFmpegはSVT-AV1 2.3.0、x264、dav1d、NVENCヘッダー12.1.14.0を固定ソースからビルドした。各配布物の正確なソースcommit、依存、バイナリSHA、ビルド条件は同梱の `RELEASE.json` と `vendor/ffmpeg/sources/` に記録する。
+
+## 実施した確認
+
+- ソースの全190テスト成功（31.685秒）。配布用に固定したPython依存と、実際に同梱するFFmpeg／ffprobeを使った。ログは [release-test-results.txt](release-test-results.txt)。可変長、2倍速、4K30、分割・結合、ENDED/EMPTY、CPU試験、GPU模擬試験を含む。
+- 自前FFmpeg／ffprobeのELF監査が成功。要求GLIBCの最大は2.28、GLIBC_PRIVATE・C++ ABI依存はない。Python側のバイナリも含む配布物全体は69 ELFパスを監査し、GLIBC最大2.28、未解決依存なしで成功した。Ubuntu標準のlibstdc++6とlibgcc-s1はOS側を使う。
+- frozen配布物の既定コーデックで、8MP JPEGのデコード、日本語描画、4K30の2チャンク生成・コピー結合を確認した。GPUのない開発環境ではCPUのSVT-AV1を採用した。
+- 配布物全体を日本語・空白を含む別フォルダへコピーし、読み取り専用にして、別cwdから実行した。PATH上の偽Python・偽FFmpeg／ffprobeが呼ばれないことと、同梱版を実際に使うことを確認した。
+- 対象カメラ以外が混ざる11枚・30枚のtarを入力し、画像の間引き、17/45フレームの実再生時間、36/9フレームへの動画分割、ENDED切替、ファイル名、CSVの対応を実変換・実デコードで確認した。
+- アーカイブにはディレクトリ755、実行ファイル755、その他ファイル644の権限を保存する。アーカイブ全体のSHA256を別ファイルへ出力する。
+
+個々の配布物の機械可読な結果は `validation/abi.json`、`validation/check-env.json`、`validation/smoke.json` に同梱する。元のソースは `source.tar.gz`、動画ツールの対応原ソース・patch・ビルド手順・ライセンスは `vendor/ffmpeg/sources/` に収録する。
+
+## 計測範囲
+
+実ビルド・CPU実行環境はDebian 13のLinux x86_64、ホストglibc 2.41である。古い公開ABIを指定してビルドし、同梱する全ELFを別途監査している。これだけでUbuntu 22.04 / 24.04の実動確認済みとは扱わない。Ubuntuの実OS・A6000×2での実行は本記録時点では未検証。GitHub ActionsのOS別検証結果が得られた場合は、そのrunと検査したアーカイブを区別して追記する。
+
+利用者の対象PCでは、通常の検査に加えて `./tilevideofortar --check-env --encoder hevc-nvenc --json` で実際のGPU圧縮を確認できる。NVIDIAヘッダーが要求するLinuxドライバーの最小条件は530.41.03で、機器・ドライバーの実動判定はこの検査による。

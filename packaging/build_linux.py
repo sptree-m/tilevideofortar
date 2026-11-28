@@ -129,6 +129,10 @@ def archive_bundle(folder, archive, stamp):
         info.uid = info.gid = 0
         info.uname = info.gname = ""
         info.mtime = stamp
+        if info.isdir():
+            info.mode = 0o755
+        elif info.isfile():
+            info.mode = 0o755 if info.mode & 0o111 else 0o644
         if info.issym() and (Path(info.linkname).is_absolute() or
                             not (folder/Path(info.name).relative_to(folder.name)).resolve().is_relative_to(folder.resolve())):
             raise RuntimeError(f"unsafe release symlink: {info.name}")
