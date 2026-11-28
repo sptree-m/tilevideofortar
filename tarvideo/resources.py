@@ -10,6 +10,8 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+
+from .process_env import external_command_env
 import tempfile
 
 
@@ -181,6 +183,7 @@ def inspect_resources() -> ResourceInfo:
         result = subprocess.run(
             ["nvidia-smi", "--query-gpu=index,name", "--format=csv,noheader"],
             capture_output=True, text=True, check=False, timeout=5,
+            env=external_command_env(),
         )
         if result.returncode:
             raise RuntimeError(f"exit={result.returncode}")

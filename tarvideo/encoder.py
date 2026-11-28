@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -22,6 +23,8 @@ from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
+
+from .process_env import external_command_env
 
 
 LOG = logging.getLogger(__name__)
@@ -58,7 +61,7 @@ def _run_cancellable(
         raise TimeoutError("動画処理の期限を超過しました")
     process = subprocess.Popen(
         command, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
-        start_new_session=True,
+        start_new_session=True, env=external_command_env(),
     )
     try:
         while True:
@@ -172,6 +175,27 @@ def _base_command(config: EncoderConfig) -> list[str]:
     return [config.ffmpeg, "-hide_banner", "-nostdin", "-nostats", "-loglevel", "info", "-n"]
 
 
+def resolve_ffmpeg(ffmpeg: str = "ffmpeg") -> str:
+    """Resolve the configured executable while preserving its symlink location."""
+    executable = shutil.which(ffmpeg)
+    if executable is None:
+        raise EncoderError(f"FFmpegが見つかりません: {ffmpeg}")
+    # Do not resolve symlinks: the configured directory may intentionally
+    # provide a companion ffprobe for a custom FFmpeg installation.
+    return os.path.abspath(executable)
+
+
+def resolve_ffprobe(ffmpeg: str) -> str:
+    """Use an executable companion ffprobe, then the user's PATH."""
+    companion = str(Path(resolve_ffmpeg(ffmpeg)).with_name("ffprobe"))
+    executable = shutil.which(companion) or shutil.which("ffprobe")
+    if executable is None:
+        raise EncoderError(
+            "ffprobeが見つかりません。選択したFFmpegと同じフォルダかPATHへffprobeを用意してください"
+        )
+    return os.path.abspath(executable)
+
+
 def _tail(path: Path, limit: int = 3000) -> str:
     try:
         with path.open("rb") as source:
@@ -252,28 +276,29 @@ def select_encoders(
         # Lowering --maxrate alone should remain a useful supported operation.
         config = replace(config, bitrate=str(int(maxrate)))
         LOG.info("平均目標ビットレートを最大レートに合わせました: %s", config.bitrate)
-    executable = shutil.which(config.ffmpeg)
-    if executable is None:
-        raise EncoderError(f"FFmpegが見つかりません: {config.ffmpeg}")
+    executable = resolve_ffmpeg(config.ffmpeg)
+    ffprobe = resolve_ffprobe(executable)
     config = replace(config, ffmpeg=executable)
-    version_path = output_dir / "ffmpeg_version.log"
-    with version_path.open("wb") as logfile:
-        try:
-            if cancel is None and deadline is None:
-                status = subprocess.run(
-                    [executable, "-version"], stdin=subprocess.DEVNULL,
-                    stdout=logfile, stderr=subprocess.STDOUT, timeout=10, check=False,
-                ).returncode
-            else:
-                status = _run_cancellable(
-                    [executable, "-version"], stdout=logfile, stderr=subprocess.STDOUT,
-                    cancel=cancel,
-                    deadline=min(deadline, time.monotonic() + 10) if deadline is not None else time.monotonic() + 10,
-                )
-        except (TimeoutError, subprocess.TimeoutExpired) as exc:
-            raise EncoderError(f"FFmpegのバージョン取得がタイムアウトしました: {version_path}") from exc
-    if status:
-        raise EncoderError(f"FFmpegのバージョン取得に失敗しました: {version_path}")
+    for name, tool_path in (("ffmpeg", executable), ("ffprobe", ffprobe)):
+        version_path = output_dir / f"{name}_version.log"
+        with version_path.open("wb") as logfile:
+            try:
+                if cancel is None and deadline is None:
+                    status = subprocess.run(
+                        [tool_path, "-version"], stdin=subprocess.DEVNULL,
+                        stdout=logfile, stderr=subprocess.STDOUT, timeout=10, check=False,
+                        env=external_command_env(),
+                    ).returncode
+                else:
+                    status = _run_cancellable(
+                        [tool_path, "-version"], stdout=logfile, stderr=subprocess.STDOUT,
+                        cancel=cancel,
+                        deadline=min(deadline, time.monotonic() + 10) if deadline is not None else time.monotonic() + 10,
+                    )
+            except (OSError, TimeoutError, subprocess.TimeoutExpired) as exc:
+                raise EncoderError(f"{name}のバージョン取得に失敗しました: {version_path}: {exc}") from exc
+        if status:
+            raise EncoderError(f"{name}のバージョン取得に失敗しました: {version_path}")
     candidates = ["av1-nvenc", "hevc-nvenc", "svt-av1"] if config.encoder == "auto" else [config.encoder]
     failures: list[str] = []
     for candidate in candidates:
@@ -329,10 +354,7 @@ _SIGNATURE_KEYS = (
 def _fragment_info(
     config: EncoderConfig, source: Path, cancel: threading.Event | None = None,
 ) -> tuple[dict, int]:
-    sibling = Path(config.ffmpeg).with_name("ffprobe")
-    ffprobe = str(sibling) if sibling.is_file() else shutil.which("ffprobe")
-    if not ffprobe:
-        raise EncoderError("チャンク結合の検査に必要なffprobeが見つかりません")
+    ffprobe = resolve_ffprobe(config.ffmpeg)
     command = [
         ffprobe, "-v", "error", "-select_streams", "v:0", "-show_data_hash", "sha256",
         "-show_entries", "stream=" + ",".join(_SIGNATURE_KEYS + ("nb_frames", "duration_ts", "avg_frame_rate", "has_b_frames")),
@@ -685,6 +707,7 @@ class FrameEncoder:
             self._process = subprocess.Popen(
                 command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                 stderr=self._log, bufsize=0, start_new_session=True,
+                env=external_command_env(),
             )
         except BaseException:
             if self._log is not None:

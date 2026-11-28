@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 import unicodedata
 
 import numpy as np
@@ -47,6 +48,10 @@ class Renderer:
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
             "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
         )
+        bundle_root = getattr(sys, "_MEIPASS", None)
+        if getattr(sys, "frozen", False) and bundle_root:
+            bundled_font = str(Path(bundle_root) / "assets" / "NotoSansCJK-Regular.ttc")
+            candidates = (bundled_font, *candidates)
         for candidate in candidates:
             if Path(candidate).is_file():
                 try:

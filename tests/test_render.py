@@ -1,4 +1,9 @@
+import os
+from pathlib import Path
+import sys
+import tempfile
 import unittest
+from unittest.mock import patch, sentinel
 
 import numpy as np
 
@@ -6,6 +11,81 @@ from tarvideo.render import CLIPS_PER_PAGE, Renderer, compose_frame, _visible
 
 
 class RenderTests(unittest.TestCase):
+    def test_frozen_bundle_font_is_found_from_other_cwd_in_readonly_install(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            bundle = root / "install"
+            assets = bundle / "assets"
+            assets.mkdir(parents=True)
+            font = assets / "NotoSansCJK-Regular.ttc"
+            font.write_bytes(b"bundled font fixture")
+            elsewhere = root / "different-cwd"
+            elsewhere.mkdir()
+            previous = Path.cwd()
+            font.chmod(0o444)
+            assets.chmod(0o555)
+            bundle.chmod(0o555)
+
+            def load_font(path, size):
+                self.assertEqual(Path(path).read_bytes(), b"bundled font fixture")
+                return sentinel.font
+
+            try:
+                os.chdir(elsewhere)
+                with patch.object(sys, "frozen", True, create=True), \
+                        patch.object(sys, "_MEIPASS", str(bundle), create=True), \
+                        patch("tarvideo.render.ImageFont.truetype", side_effect=load_font) as load:
+                    renderer = Renderer()
+                self.assertEqual(renderer.font_path, str(font))
+                self.assertIs(renderer.font, sentinel.font)
+                self.assertEqual(renderer.warnings, [])
+                load.assert_called_once_with(str(font), 14)
+            finally:
+                os.chdir(previous)
+                bundle.chmod(0o755)
+                assets.chmod(0o755)
+                font.chmod(0o644)
+
+    def test_explicit_font_has_priority_over_frozen_bundled_font(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            assets = root / "assets"
+            assets.mkdir()
+            (assets / "NotoSansCJK-Regular.ttc").write_bytes(b"bundle")
+            explicit = root / "custom.ttf"
+            explicit.write_bytes(b"explicit")
+            with patch.object(sys, "frozen", True, create=True), \
+                    patch.object(sys, "_MEIPASS", str(root), create=True), \
+                    patch("tarvideo.render.ImageFont.truetype", return_value=sentinel.font) as load:
+                renderer = Renderer(font_path=str(explicit), font_size=18)
+            self.assertEqual(renderer.font_path, str(explicit.resolve()))
+            load.assert_called_once_with(str(explicit), 18)
+
+    def test_frozen_missing_bundled_font_falls_back_to_system(self):
+        system_font = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
+        with tempfile.TemporaryDirectory() as temporary:
+            with patch.object(sys, "frozen", True, create=True), \
+                    patch.object(sys, "_MEIPASS", temporary, create=True), \
+                    patch("tarvideo.render.Path.is_file", autospec=True,
+                          side_effect=lambda path: str(path) == system_font), \
+                    patch("tarvideo.render.ImageFont.truetype", return_value=sentinel.font) as load:
+                renderer = Renderer()
+            self.assertEqual(renderer.font_path, system_font)
+            self.assertEqual(renderer.warnings, [])
+            load.assert_called_once_with(system_font, 14)
+
+    def test_regular_python_ignores_meipass_without_frozen_flag(self):
+        system_font = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
+        with tempfile.TemporaryDirectory() as temporary:
+            with patch.object(sys, "frozen", False, create=True), \
+                    patch.object(sys, "_MEIPASS", temporary, create=True), \
+                    patch("tarvideo.render.Path.is_file", autospec=True, return_value=True) as exists, \
+                    patch("tarvideo.render.ImageFont.truetype", return_value=sentinel.font) as load:
+                renderer = Renderer()
+            self.assertEqual(renderer.font_path, system_font)
+            exists.assert_called_once_with(Path(system_font))
+            load.assert_called_once_with(system_font, 14)
+
     def test_tiles_and_labels_stay_inside_cells(self):
         renderer = Renderer()
         base = renderer.base_frame([

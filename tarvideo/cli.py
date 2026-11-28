@@ -17,6 +17,8 @@ import tempfile
 import time
 
 from .archive import discover_archives, normalize_image_dir
+from . import __version__
+from .bundled import default_ffmpeg
 from .encoder import EncoderConfig, select_encoders
 from .pipeline import run_pipeline
 from .render import CLIPS_PER_PAGE, Renderer
@@ -37,6 +39,8 @@ def parser() -> argparse.ArgumentParser:
         description="tar内画像を間引き、4K・8×6タイルの早送り一覧MP4にします。",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
+    p.add_argument("--version", action="version", version=f"tilevideofortar {__version__}")
+    p.add_argument("--check-env", action="store_true", help="入力・出力先を要求せず実行環境と短い4K変換を検査（--check-env --helpで詳細）")
     p.add_argument("--input", type=Path, required=True, help="非圧縮.tarの探索ルート")
     p.add_argument("--image-dir", required=True, help="全tar共通の対象カメラ画像フォルダ（tar内の相対パス、1つのみ）")
     p.add_argument("--output", type=Path, required=True, help="新規または空の出力フォルダ")
@@ -69,7 +73,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--max-member-mib", type=float, default=256, help="画像1ファイルの最大MiB")
     p.add_argument("--max-pixels", type=int, default=100_000_000, help="原画像の最大画素数")
     p.add_argument("--limit", type=int, help="試行用のtar数上限")
-    p.add_argument("--ffmpeg", default="ffmpeg", help="FFmpeg実行ファイル")
+    p.add_argument("--ffmpeg", default=default_ffmpeg(), help="FFmpeg実行ファイル（配布版では同梱バイナリを優先）")
     p.add_argument("--dry-run", action="store_true", help="探索と設定表示のみ。画像やエンコーダーは検査しない")
     return p
 
@@ -349,6 +353,10 @@ def run(args: argparse.Namespace, paths: list[Path], started_at=None) -> int:
 
 def main(argv=None) -> int:
     command_started = time.monotonic()
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if "--check-env" in argv:
+        from . import doctor
+        return doctor.main(argv)
     p = parser()
     args = p.parse_args(argv)
     try:
