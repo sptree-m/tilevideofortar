@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "target": "x86_64-linux-gnu.2.28",
+  "cpu_baseline": "x86-64/SSE2 with codec runtime dispatch",
+  "toolchain": {
+    "ziglang": "0.14.1",
+    "meson": "1.9.1",
+    "ninja": "1.13.0",
+    "cmake": "3.31.6",
+    "nasm": "2.16.03"
+  },
+  "sources": [
+    {
+      "name": "ffmpeg",
+      "repository": "FFmpeg/FFmpeg",
+      "ref": "n7.1.5",
+      "commit": "3a0867c2bfda4a4d4309ca1a8cbdc6175e67f587",
+      "archive": "ffmpeg-7.1.5.tar.gz",
+      "sha256": "06db4a351e4e3379d96cadd07914974338392580d74ab66a82112c84723b44a1",
+      "size": 15933125,
+      "url": "https://api.github.com/repos/FFmpeg/FFmpeg/tarball/3a0867c2bfda4a4d4309ca1a8cbdc6175e67f587",
+      "license": "GPL-2.0-or-later when configured with --enable-gpl and without --enable-version3",
+      "license_paths": [
+        "LICENSE.md",
+        "COPYING.GPLv2",
+        "COPYING.LGPLv2.1"
+      ]
+    },
+    {
+      "name": "x264",
+      "repository": "mirror/x264",
+      "ref": "stable",
+      "commit": "31e19f92f00c7003fa115047ce50978bc98c3a0d",
+      "archive": "x264-31e19f9.tar.gz",
+      "sha256": "1cd13e996f3edb4f65fc269ac891a0aaedf0e7437b8589064b9125912e04a01e",
+      "size": 942481,
+      "url": "https://api.github.com/repos/mirror/x264/tarball/31e19f92f00c7003fa115047ce50978bc98c3a0d",
+      "license": "GPL-2.0-or-later",
+      "license_paths": [
+        "COPYING"
+      ],
+      "canonical_upstream": "https://code.videolan.org/videolan/x264"
+    },
+    {
+      "name": "nv-codec-headers",
+      "repository": "FFmpeg/nv-codec-headers",
+      "ref": "n11.0.10.3",
+      "commit": "625b3199e94db49e3bb0dc797fc4cffbf7115d81",
+      "archive": "nv-codec-headers-11.0.10.3.tar.gz",
+      "sha256": "fc58be7b2fa7d477072e48d28453d19c6da2a27056b8a7a467ca93a7b4493f53",
+      "size": 70116,
+      "url": "https://api.github.com/repos/FFmpeg/nv-codec-headers/tarball/625b3199e94db49e3bb0dc797fc4cffbf7115d81",
+      "license": "MIT (see source header copyright/license notices)",
+      "license_paths": [
+        "include/ffnvcodec/nvEncodeAPI.h",
+        "include/ffnvcodec/dynlink_loader.h",
+        "include/ffnvcodec/dynlink_cuda.h",
+        "include/ffnvcodec/dynlink_cuviddec.h",
+        "include/ffnvcodec/dynlink_nvcuvid.h"
+      ],
+      "minimum_linux_driver": "455.28",
+      "driver_reference": "https://github.com/FFmpeg/nv-codec-headers/blob/625b3199e94db49e3bb0dc797fc4cffbf7115d81/README"
+    }
+  ],
+  "profile_id": "nvenc11",
+  "nvenc_api": "11.0",
+  "minimum_linux_driver": "455.28"
+}
