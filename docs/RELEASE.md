@@ -55,3 +55,5 @@ GitHub Actionsの `Linux x86_64 release package` は手動実行でビルドし�
 `release_tag` を空にすると生成物をActionsのartifactに保存するだけで、Releaseは公開しない。既存のタグ（例: `v1.0.0`）を指定した場合、そのタグのソースから再ビルドする。事前に同じタグの添付ファイルが空のdraft Releaseと、ワークフロー側の `docs/releases/<tag>.md` を用意する。両OSの実変換試験が成功した後、公開専用jobだけに `contents: write` を付与して配布物と試験結果を添付する。アップロードしたファイルを再ダウンロードして元のSHA256・試験記録を照合し、生成物のcommit・ハッシュ・Actions実行URLを説明へ追記してから公開する。公開済みReleaseの変更と既存添付ファイルの上書きは拒否し、処理の途中でもReleaseのdraft状態・ID・タグのcommitを再確認する。途中で失敗し添付ファイルが残った場合は、その内容を確認してから再実行する。
 
 ローカルビルドとActionsビルドでは、同じアプリのソースタグでも配布物のSHA256が異なる場合がある。公開Releaseのチェックサムと実行記録をその配布物の正本として扱う。
+
+公開工程だけをやり直す場合は、`artifact_run_id` に以前のActions run IDを指定できる。指定runのビルドと両OSのsmoke成功、保存された試験記録、現在のタグと配布物のcommit一致を改めて確認し、同じartifactを再利用する。新しいビルドは行わない。下書きReleaseはタグ名の取得APIに現れないため、認証済みのRelease一覧から探して数値IDで検査する。
