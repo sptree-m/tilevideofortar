@@ -1,5 +1,7 @@
 # tar画像一覧動画生成 仕様書
 
+配布形式とLinux x86_64の互換性・同梱範囲・事前検査は [RELEASE.md](RELEASE.md) に定める。
+
 ## 1. 目的と基本方針
 
 アノテーション投入前の画像データを、tarを個別に展開せず、誰でも動画プレイヤーで一覧確認できるようにする。実装前に本仕様をレビューし、その指摘と対応をREVIEW.mdに記録する。Ubuntuの多コアCPU・RTX A6000×2・HDD上の8MP JPEGを想定する性能改修も、[PERFORMANCE.md](PERFORMANCE.md)・[AUTOTUNE.md](AUTOTUNE.md)の設計→レビュー→実装の順で進める。
