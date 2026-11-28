@@ -17,6 +17,8 @@ import unittest
 import numpy as np
 from PIL import Image, ImageDraw
 
+from tarvideo.render import Renderer
+
 try:
     from .make_fixture import image_bytes, write_archive
 except ImportError:
@@ -88,6 +90,123 @@ class VideoIntegrationTests(unittest.TestCase):
             self.assertGreater(len(positions), 10)
             centers.append(float(positions.mean()))
         return centers
+
+    def decoded_selected_cells(self, path: Path, frame_numbers: list[int]) -> dict[int, np.ndarray]:
+        numbers = sorted(set(frame_numbers))
+        selection = "+".join(f"eq(n\\,{number})" for number in numbers)
+        decoded = subprocess.run(
+            ["ffmpeg", "-v", "error", "-i", str(path), "-vf",
+             f"select={selection},crop=1920:360:480:0", "-fps_mode", "passthrough",
+             "-pix_fmt", "rgb24", "-f", "rawvideo", "-"],
+            capture_output=True, check=True, timeout=30,
+        ).stdout
+        frames = np.frombuffer(decoded, dtype=np.uint8).reshape(-1, 360, 1920, 3)
+        self.assertEqual(len(frames), len(numbers))
+        return dict(zip(numbers, frames))
+
+    def mixed_duration_fixture(self) -> None:
+        write_archive(self.inputs / "a_short_11.tar", 11, archive_index=2, image_size=(480, 328))
+        write_archive(self.inputs / "b_long_30.tar", 30, archive_index=3, image_size=(480, 328))
+        write_archive(self.inputs / "c_empty.tar", 0)
+
+    def assert_marker(self, image: np.ndarray, state: str, renderer: Renderer) -> None:
+        actual = image[:328].min(axis=2) > 128
+        reference = renderer.state_frame(state).min(axis=2) > 128
+        self.assertGreater(int(actual.sum()), 100, f"{state} marker was blank")
+        intersection = np.count_nonzero(actual & reference)
+        union = np.count_nonzero(actual | reference)
+        self.assertGreater(intersection / max(union, 1), 0.75, f"wrong {state} marker")
+        self.assertGreater(float((np.ptp(image[:328], axis=2) < 20).mean()), 0.98)
+        for other in {"ended", "empty", "error"} - {state}:
+            alternative = renderer.state_frame(other).min(axis=2) > 128
+            self.assertLess(np.count_nonzero(actual != reference),
+                            np.count_nonzero(actual != alternative) * 0.7)
+
+    def assert_mixed_cells(self, frame: np.ndarray, *, short_ended: bool,
+                           renderer: Renderer) -> None:
+        short, long, no_images, unused = np.split(frame, 4, axis=1)
+        if short_ended:
+            self.assert_marker(short, "ended", renderer)
+        else:
+            np.testing.assert_allclose(np.median(short[100:240, 100:400], axis=(0, 1)),
+                                       (124, 186, 50), atol=5)
+        np.testing.assert_allclose(np.median(long[100:240, 100:400], axis=(0, 1)),
+                                   (171, 69, 50), atol=5)
+        self.assert_marker(no_images, "error", renderer)
+        self.assert_marker(unused, "empty", renderer)
+        labels = renderer.base_frame([(1, "a_short_11.tar", False),
+                                      (2, "b_long_30.tar", False), (3, "c_empty.tar", True)])
+        for index, tile in enumerate((short, long, no_images), start=1):
+            expected = labels[328:360, index * 480:(index + 1) * 480].min(axis=2) > 128
+            actual = tile[328:360].min(axis=2) > 128
+            self.assertGreater(int(expected.sum()), 40)
+            union = np.count_nonzero(actual | expected)
+            self.assertGreater(np.count_nonzero(actual & expected) / max(union, 1), 0.65,
+                               "tar filename label disappeared or changed")
+
+    def test_variable_duration_marks_end_at_frame_seventeen_and_keeps_empty_states(self) -> None:
+        self.mixed_duration_fixture()
+        self.run_cli("--encoder", "h264", expected=2)
+        video = self.outputs / "overview_0001.mp4"
+        self.assert_video(video, 45, "h264")
+        manifest = json.loads((self.outputs / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["schema_version"], 4)
+        records = manifest["pages"][0]["clips"]
+        self.assertEqual([record["playback_frames"] for record in records], [17, 45, 0])
+        self.assertAlmostEqual(records[0]["source_duration_seconds"], 1.1)
+        self.assertAlmostEqual(records[0]["playback_duration_seconds"], 17 / 30)
+        self.assertAlmostEqual(records[1]["source_duration_seconds"], 3)
+        self.assertAlmostEqual(records[1]["playback_duration_seconds"], 1.5)
+        short_interval = records[0]["intervals"][0]
+        self.assertAlmostEqual(short_interval["playback_start_seconds"], 0)
+        self.assertAlmostEqual(short_interval["playback_end_seconds"], 17 / 30)
+        self.assertAlmostEqual(short_interval["ended_start_seconds"], 17 / 30)
+        self.assertNotIn("hold_start_seconds", short_interval)
+        renderer = Renderer(font_path=manifest["font"], font_size=14)
+        frames = self.decoded_selected_cells(video, [16, 17, 44])
+        self.assert_mixed_cells(frames[16], short_ended=False, renderer=renderer)
+        self.assert_mixed_cells(frames[17], short_ended=True, renderer=renderer)
+        self.assert_mixed_cells(frames[44], short_ended=True, renderer=renderer)
+        with (self.outputs / "tiles.csv").open(encoding="utf-8-sig", newline="") as source:
+            rows = list(csv.DictReader(source))
+        short_row = next(row for row in rows if row["tar_path"] == "a_short_11.tar")
+        self.assertAlmostEqual(float(short_row["ended_start_seconds"]), 17 / 30)
+        self.assertEqual(int(short_row["playback_frames"]), 17)
+        self.assertNotIn("hold_start_seconds", short_row)
+
+    def test_variable_duration_ended_state_and_seek_times_survive_twenty_frame_splits(self) -> None:
+        self.mixed_duration_fixture()
+        self.run_cli("--encoder", "h264", "--max-minutes", "0.0112", expected=2)
+        videos = sorted(self.outputs.glob("overview_*.mp4"))
+        self.assertEqual(len(videos), 3)
+        for video, count in zip(videos, (20, 20, 5)):
+            self.assert_video(video, count, "h264")
+        manifest = json.loads((self.outputs / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["totals"]["output_frames"], 45)
+        records = manifest["pages"][0]["clips"]
+        intervals = records[0]["intervals"]
+        self.assertEqual([item["file"] for item in intervals], [path.name for path in videos])
+        self.assertAlmostEqual(intervals[0]["playback_end_seconds"], 17 / 30)
+        self.assertAlmostEqual(intervals[0]["ended_start_seconds"], 17 / 30)
+        for interval in intervals[1:]:
+            self.assertIsNone(interval["playback_start_seconds"])
+            self.assertIsNone(interval["playback_end_seconds"])
+            self.assertEqual(interval["ended_start_seconds"], 0)
+        renderer = Renderer(font_path=manifest["font"], font_size=14)
+        first = self.decoded_selected_cells(videos[0], [16, 17, 19])
+        self.assert_mixed_cells(first[16], short_ended=False, renderer=renderer)
+        for frame in (first[17], first[19],
+                      self.decoded_selected_cells(videos[1], [0, 19])[0],
+                      self.decoded_selected_cells(videos[2], [0, 4])[4]):
+            self.assert_mixed_cells(frame, short_ended=True, renderer=renderer)
+        with (self.outputs / "tiles.csv").open(encoding="utf-8-sig", newline="") as source:
+            rows = [row for row in csv.DictReader(source) if row["tar_path"] == "a_short_11.tar"]
+        self.assertEqual(len(rows), 3)
+        self.assertAlmostEqual(float(rows[0]["ended_start_seconds"]), 17 / 30)
+        for row in rows[1:]:
+            self.assertEqual(row["playback_start_seconds"], "")
+            self.assertEqual(row["playback_end_seconds"], "")
+            self.assertEqual(float(row["ended_start_seconds"]), 0)
 
     def test_default_two_times_speed_holds_each_sample_for_fifteen_frames(self) -> None:
         # Three source seconds (30 images at 10fps) become 1.5 output seconds.

@@ -34,6 +34,7 @@ class Renderer:
         self._counter_static: np.ndarray | None = None
         self._counter_time_key: tuple | None = None
         self._counter_time_pixels: np.ndarray | None = None
+        self._state_frames: dict[str, np.ndarray] = {}
         if font_path is not None:
             self.font = ImageFont.truetype(str(font_path), font_size)
             self.font_path = str(Path(font_path).resolve())
@@ -110,6 +111,26 @@ class Renderer:
             return [first, second]
         return [self._elide(value)]
 
+    def state_frame(self, state: str) -> np.ndarray:
+        """Return a cached status image, separate from the filename label band."""
+        labels = {"empty": "EMPTY", "ended": "ENDED", "error": "NO IMAGES"}
+        if state not in labels:
+            raise ValueError(f"Unknown tile state: {state!r}")
+        if state not in self._state_frames:
+            font = self.font.font_variant(size=24)
+            text = labels[state]
+            box = font.getbbox(text, anchor="lt")
+            x = (IMAGE_WIDTH - (box[2] - box[0])) // 2 - box[0]
+            y = (IMAGE_HEIGHT - (box[3] - box[1])) // 2 - box[1]
+            canvas = Image.new("RGB", (IMAGE_WIDTH, IMAGE_HEIGHT), "black")
+            ImageDraw.Draw(canvas).text((x, y), text, font=font, fill="white", anchor="lt")
+            pixels = np.array(canvas, dtype=np.uint8)
+            # The same image is shared across tiles and pages. Callers compose
+            # from it rather than modifying the cached state itself.
+            pixels.setflags(write=False)
+            self._state_frames[state] = pixels
+        return self._state_frames[state]
+
     def base_frame(self, clips: list[tuple[int, str, bool]]) -> np.ndarray:
         if len(clips) > CLIPS_PER_PAGE:
             raise ValueError("At most 47 clips fit on a page; the first cell is reserved for the counter")
@@ -129,7 +150,14 @@ class Renderer:
                 draw.text((x + 4, ink_y), line, font=self.font, fill="white", anchor="lt")
                 ink_y += line_height + gap
         # Own the memory: the caller keeps this page template while composing.
-        return np.array(canvas, dtype=np.uint8)
+        frame = np.array(canvas, dtype=np.uint8)
+        if len(clips) < CLIPS_PER_PAGE:
+            empty = self.state_frame("empty")
+            for slot in range(len(clips) + 1, COLUMNS * ROWS):
+                x = slot % COLUMNS * CELL_WIDTH
+                y = slot // COLUMNS * CELL_HEIGHT
+                frame[y:y + IMAGE_HEIGHT, x:x + IMAGE_WIDTH] = empty
+        return frame
 
     @staticmethod
     def _counter_time(part_frame: int, fps: int) -> str:

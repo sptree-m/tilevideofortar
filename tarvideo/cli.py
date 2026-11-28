@@ -137,7 +137,9 @@ def _save_manifest(output: Path, manifest: dict) -> None:
 
 def _save_csv(output: Path, manifest: dict) -> None:
     fields = ["file", "page", "tile", "row", "column", "tar_path", "start_seconds",
-              "end_seconds", "sample_count", "valid_count", "status", "hold_start_seconds"]
+              "end_seconds", "sample_count", "valid_count", "status", "source_duration_seconds",
+              "playback_frames", "playback_duration_seconds", "playback_start_seconds",
+              "playback_end_seconds", "ended_start_seconds"]
     tmp = output / "tiles.csv.tmp"
     completed_files = {item["file"] for item in manifest["parts"] if item["status"] == "complete"}
     with tmp.open("w", encoding="utf-8-sig", newline="") as f:
@@ -153,7 +155,12 @@ def _save_csv(output: Path, manifest: dict) -> None:
                         row=clip["row"], column=clip["column"], tar_path=clip["tar_path"],
                         start_seconds=interval["start_seconds"], end_seconds=interval["end_seconds"],
                         sample_count=clip["sample_count"], valid_count=clip["valid_count"],
-                        status=clip["status"], hold_start_seconds=interval["hold_start_seconds"],
+                        status=clip["status"], source_duration_seconds=clip["source_duration_seconds"],
+                        playback_frames=clip["playback_frames"],
+                        playback_duration_seconds=clip["playback_duration_seconds"],
+                        playback_start_seconds=interval["playback_start_seconds"],
+                        playback_end_seconds=interval["playback_end_seconds"],
+                        ended_start_seconds=interval["ended_start_seconds"],
                     ))
     tmp.replace(output / "tiles.csv")
 
@@ -195,7 +202,7 @@ def run(args: argparse.Namespace, paths: list[Path]) -> int:
         logger.addHandler(handler)
     started = time.monotonic()
     manifest = {
-        'schema_version': 3, 'status': 'running', 'created_at': datetime.now(timezone.utc).isoformat(),
+        'schema_version': 4, 'status': 'running', 'created_at': datetime.now(timezone.utc).isoformat(),
         'input_root': str(args.input), 'image_dir': args.image_dir,
         'settings': vars(args).copy(), 'frame_ranges': 'end-exclusive',
         'encoder': None, 'encoders': [], 'strategy': None, 'font': None,

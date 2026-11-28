@@ -17,16 +17,16 @@ class RenderTests(unittest.TestCase):
         self.assertTrue(np.any(base[328:360, 480:960]))
         self.assertTrue(np.any(base[328:360, 960:1440]))
         self.assertFalse(np.any(base[:360, :480]))
-        self.assertFalse(np.any(base[:328]))
-        self.assertFalse(np.any(base[360:]))
+        self.assertFalse(np.any(base[:328, 480:1440]))
         self.assertFalse(np.any(base[328:360, 1440:]))
+        np.testing.assert_array_equal(base[:328, 1440:1920], renderer.state_frame("empty"))
 
     def test_large_font_does_not_overflow_label_band(self):
         renderer = Renderer(font_size=24)
         base = renderer.base_frame([(1, "gyp日本語_long_file_" * 30, False)])
         self.assertTrue(np.any(base[328:360, 480:960]))
-        self.assertFalse(np.any(base[:328]))
-        self.assertFalse(np.any(base[360:]))
+        self.assertFalse(np.any(base[:328, 480:960]))
+        np.testing.assert_array_equal(base[:328, 960:1440], renderer.state_frame("empty"))
         lines = renderer._lines("000001 " + "gyp日本語_long_file_" * 30)
         self.assertEqual(len(lines), 1)
         self.assertIn("…", lines[0])
@@ -91,7 +91,8 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(renderer._counter_time_key, (0, 30))
 
     def test_first_and_last_images_skip_counter(self):
-        base = Renderer().base_frame([])
+        renderer = Renderer()
+        base = renderer.base_frame([])
         tile = np.full((328, 480, 3), 99, dtype=np.uint8)
         images = [None] * CLIPS_PER_PAGE
         images[0] = tile
@@ -100,6 +101,62 @@ class RenderTests(unittest.TestCase):
         self.assertFalse(np.any(output[:360, :480]))
         np.testing.assert_array_equal(output[:328, 480:960], tile)
         np.testing.assert_array_equal(output[1800:2128, 3360:3840], tile)
+        np.testing.assert_array_equal(output[:328, 960:1440], renderer.state_frame("empty"))
+
+    def test_state_images_are_distinct_cached_centered_white_on_black(self):
+        renderer = Renderer()
+        states = {}
+        for name in ("empty", "ended", "error"):
+            with self.subTest(state=name):
+                state = renderer.state_frame(name)
+                states[name] = state
+                self.assertEqual(state.shape, (328, 480, 3))
+                self.assertEqual(state.dtype, np.uint8)
+                self.assertIs(state, renderer.state_frame(name))
+                self.assertFalse(state.flags.writeable)
+                np.testing.assert_array_equal(state[..., 0], state[..., 1])
+                np.testing.assert_array_equal(state[..., 1], state[..., 2])
+                self.assertEqual(int(state.max()), 255)
+                self.assertFalse(np.any(state[:120]))
+                self.assertFalse(np.any(state[208:]))
+                self.assertFalse(np.any(state[:, :120]))
+                self.assertFalse(np.any(state[:, 360:]))
+                ys, xs = np.nonzero(state[..., 0])
+                self.assertAlmostEqual((int(xs.min()) + int(xs.max())) / 2, 239.5, delta=3)
+                self.assertAlmostEqual((int(ys.min()) + int(ys.max())) / 2, 163.5, delta=3)
+        self.assertFalse(np.array_equal(states["empty"], states["ended"]))
+        self.assertFalse(np.array_equal(states["ended"], states["error"]))
+        self.assertFalse(np.array_equal(states["empty"], states["error"]))
+        with self.assertRaises(ValueError):
+            renderer.state_frame("unknown")
+
+    def test_all_47_unused_slots_have_empty_and_blank_label_bands(self):
+        renderer = Renderer()
+        base = renderer.base_frame([])
+        self.assertFalse(np.any(base[:360, :480]))
+        expected = renderer.state_frame("empty")
+        for slot in range(1, CLIPS_PER_PAGE + 1):
+            with self.subTest(slot=slot):
+                x, y = slot % 8 * 480, slot // 8 * 360
+                np.testing.assert_array_equal(base[y:y + 328, x:x + 480], expected)
+                self.assertFalse(np.any(base[y + 328:y + 360, x:x + 480]))
+        np.testing.assert_array_equal(compose_frame(base, [None] * CLIPS_PER_PAGE), base)
+
+    def test_state_changes_preserve_filename_labels_and_counter(self):
+        renderer = Renderer()
+        base = renderer.base_frame([(1, "日本語の短い動画.tar", False),
+                                    (2, "画像なし.tar", True)])
+        ended = renderer.state_frame("ended")
+        error = renderer.state_frame("error")
+        output = compose_frame(base, [ended, error])
+        np.testing.assert_array_equal(output[:328, 480:960], ended)
+        np.testing.assert_array_equal(output[:328, 960:1440], error)
+        np.testing.assert_array_equal(output[:360, :480], base[:360, :480])
+        for x in (480, 960):
+            np.testing.assert_array_equal(output[328:360, x:x + 480], base[328:360, x:x + 480])
+            self.assertTrue(np.any(output[328:360, x:x + 480]))
+        np.testing.assert_array_equal(output[:328, 1440:1920], renderer.state_frame("empty"))
+        self.assertFalse(np.any(base[:328, 480:1440]))
 
     def test_control_characters_and_validation(self):
         self.assertEqual(_visible("a\n\tb\u202ec"), "a  b c")

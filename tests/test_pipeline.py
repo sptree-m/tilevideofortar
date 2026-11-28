@@ -76,6 +76,25 @@ class PipelineTests(unittest.TestCase):
         renderer.base_frame.side_effect = lambda clips: clips[0][0]
         return renderer
 
+    def test_playback_duration_trims_partial_samples_and_avoids_float_boundary_errors(self):
+        cases = (
+            (0, 10, 1, 15, 0),
+            (1, 10, 1, 15, 2),
+            (10, 10, 1, 15, 15),
+            (11, 10, 1, 15, 17),
+            (30, 10, 1, 15, 45),
+            (300, 10, 1, 15, 450),
+            (7, 10, 0.1, 100, 7),
+            (1, 3, 0.1, 30, 1),
+            (3, 29.97, 1, 15, 2),
+            (1001, 29.97, 1, 15, 502),
+        )
+        for images, source_fps, sample_fps, repeat, expected in cases:
+            with self.subTest(images=images, source_fps=source_fps,
+                              sample_fps=sample_fps, repeat=repeat):
+                self.assertEqual(pipeline.playback_frames(images, source_fps, sample_fps, repeat),
+                                 expected)
+
     def test_preparation_overlaps_encoding_but_third_page_waits_for_cache_slot(self):
         paths = [self.root / f"clip{index}.tar" for index in range(95)]
         manifest = self.manifest(paths)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from concurrent.futures import CancelledError, FIRST_COMPLETED, ThreadPoolExecutor, TimeoutError, wait
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 import shutil
 import tempfile
@@ -14,6 +15,16 @@ import numpy as np
 from .archive import prepare_page
 from .encoder import FrameEncoder, concat_fragments
 from .render import CLIPS_PER_PAGE, Renderer, compose_frame
+
+
+def playback_frames(image_count, source_fps, sample_fps, repeat):
+    """Preserve the source duration, rounding up by less than one output frame.
+
+    Sampling determines which image to show, not a fixed padded duration for
+    the last sample. Fraction arithmetic avoids float errors at exact ends.
+    """
+    count = Fraction(image_count) * Fraction(str(sample_fps)) * repeat / Fraction(str(source_fps))
+    return (count.numerator + count.denominator - 1) // count.denominator
 
 
 @dataclass
@@ -81,7 +92,7 @@ def _encode_page(clips, records, segments, config, args, page_id, total_pages,
             arrays.append(np.memmap(clip.cache_path, dtype=np.uint8, mode="r",
                                     shape=(clip.sample_count, 328, 480, 3)) if clip.sample_count else None)
         base = renderer.base_frame([(r["tile"], r["basename"], r["status"] == "error") for r in records])
-        sample_at = -1
+        render_key = None
         frame = None
         for segment in segments:
             if cancel.is_set():
@@ -95,11 +106,14 @@ def _encode_page(clips, records, segments, config, args, page_id, total_pages,
                         raise CancelledError("encoding cancelled")
                     page_frame = segment.page_start_frame + local_frame
                     sample_index = page_frame // args.repeat
-                    if sample_index != sample_at:
-                        images = [array[min(sample_index, len(array) - 1)] if array is not None else None
-                                  for array in arrays]
+                    ended = tuple(page_frame >= record["playback_frames"] for record in records)
+                    key = (sample_index, ended)
+                    if key != render_key:
+                        images = [renderer.state_frame("error") if array is None else
+                                  renderer.state_frame("ended") if ended[index] else array[sample_index]
+                                  for index, array in enumerate(arrays)]
                         frame = compose_frame(base, images)
-                        sample_at = sample_index
+                        render_key = key
                     renderer.draw_counter(
                         frame, tar_start=records[0]["tile"], tar_end=records[-1]["tile"],
                         total_archives=archive_count, page=page_id, total_pages=total_pages,
@@ -272,12 +286,19 @@ def run_pipeline(paths, args, configs, strategy, manifest, logger, checkpoint=la
             segments_by_part[number].append(segment)
             group.append(segment)
             for clip in page["clips"]:
-                hold_at = max(page_at, clip["sample_count"] * args.repeat)
+                active_end = clip["playback_frames"]
+                has_images = clip["sample_count"] > 0
+                has_playback = has_images and page_at < active_end
+                ended_at = max(page_at, active_end)
                 clip["intervals"].append(dict(
                     file=current_part["file"], start_frame=file_at, end_frame=file_at + count,
                     start_seconds=file_at / args.output_fps, end_seconds=(file_at + count) / args.output_fps,
                     page_start_frame=page_at, page_end_frame=page_at + count,
-                    hold_start_seconds=((file_at + hold_at - page_at) / args.output_fps if hold_at < page_at + count else None),
+                    playback_start_seconds=file_at / args.output_fps if has_playback else None,
+                    playback_end_seconds=((file_at + min(active_end, page_at + count) - page_at) / args.output_fps
+                                          if has_playback else None),
+                    ended_start_seconds=((file_at + ended_at - page_at) / args.output_fps
+                                         if has_images and ended_at < page_at + count else None),
                 ))
             current_part["planned_frames"] += count
             page_at += count
@@ -297,7 +318,9 @@ def run_pipeline(paths, args, configs, strategy, manifest, logger, checkpoint=la
                 if len(pending) >= len(actors):
                     wait(list(pending), timeout=0.2, return_when=FIRST_COMPLETED)
             page_id = offset // CLIPS_PER_PAGE + 1
-            page = dict(page=page_id, frames=max(1, max(c.sample_count for c in clips)) * args.repeat,
+            durations = [playback_frames(c.image_count, args.source_fps, args.sample_fps, args.repeat)
+                         if c.sample_count else 0 for c in clips]
+            page = dict(page=page_id, frames=max(durations) if any(durations) else args.repeat,
                         tar_start=offset + 1, tar_end=offset + len(clips),
                         preprocess_seconds=prepare_seconds, clips=[],
                         physical_image_reads=sum(getattr(c, "physical_reads", 0) for c in clips),
@@ -309,6 +332,9 @@ def run_pipeline(paths, args, configs, strategy, manifest, logger, checkpoint=la
                 record = dict(tile=offset + index + 1, row=(index + 1) // 8 + 1, column=(index + 1) % 8 + 1,
                               tar_path=str(clip.path.relative_to(args.input)), basename=clip.path.name,
                               image_count=clip.image_count, sample_count=clip.sample_count,
+                              source_duration_seconds=clip.image_count / args.source_fps,
+                              playback_frames=durations[index],
+                              playback_duration_seconds=durations[index] / args.output_fps,
                               valid_count=clip.valid_count, errors=clip.errors, error_count=clip.error_count,
                               status="error" if bad else "ok", preprocess_seconds=clip.elapsed_seconds, intervals=[])
                 page["clips"].append(record)
