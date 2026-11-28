@@ -2,6 +2,16 @@ name: Linux x86_64 release package
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing tag and draft release to build, test and publish; blank builds only'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: linux-release-${{ inputs.release_tag || github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -9,9 +19,16 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-22.04
-    timeout-minutes: 20
+    timeout-minutes: 45
+    outputs:
+      source_commit: ${{ steps.source.outputs.commit }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
+      - id: source
+        name: Record exact source revision
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -38,6 +55,14 @@ jobs:
             dist/*.sha256
           compression-level: 0
           retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: media-build-diagnostics
+          path: |
+            build/vendor-ffmpeg-clean/logs/
+            build/vendor-ffmpeg-clean/build-commands.json
+          retention-days: 7
 
   smoke:
     needs: build
@@ -49,6 +74,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.build.outputs.source_commit }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -60,11 +87,103 @@ jobs:
         run: |
           cd release-download
           sha256sum -c *.sha256
-          tar -xzf tilevideofortar-1.0.0-linux-x86_64.tar.gz
+          archives=(*.tar.gz)
+          test "${#archives[@]}" -eq 1
+          tar -xzf "${archives[0]}"
+          bundle="${archives[0]%.tar.gz}"
           cd ..
-          python -S packaging/smoke_release.py release-download/tilevideofortar-1.0.0-linux-x86_64/tilevideofortar --report smoke-${{ matrix.os }}.json
+          python -S packaging/smoke_release.py "release-download/$bundle/tilevideofortar" --report smoke-${{ matrix.os }}.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: smoke-${{ matrix.os }}
           path: smoke-${{ matrix.os }}.json
+
+  publish:
+    if: inputs.release_tag != ''
+    needs: [build, smoke]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      SOURCE_COMMIT: ${{ needs.build.outputs.source_commit }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      # Publication logic and notes belong to the workflow revision; the built
+      # application itself always comes from the requested existing tag.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: tilevideofortar-linux-x86_64
+          path: release-download
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: smoke-ubuntu-*
+          path: release-validation
+          merge-multiple: true
+      - name: Validate package, reports and unpublished release
+        run: |
+          gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" > release-state.json
+          python3 - <<'PY'
+          import hashlib, json, os, re, tarfile
+          from pathlib import Path
+          tag = os.environ['RELEASE_TAG']
+          if not re.fullmatch(r'v\d+\.\d+\.\d+', tag):
+              raise SystemExit('release_tag must be vMAJOR.MINOR.PATCH')
+          state = json.loads(Path('release-state.json').read_text())
+          if not state['draft']:
+              raise SystemExit('refusing to replace an already published release')
+          if state['assets']:
+              raise SystemExit('draft must have no existing assets; inspect a partial previous attempt first')
+          with Path(os.environ['GITHUB_ENV']).open('a') as environment:
+              environment.write(f'RELEASE_ID={state["id"]}\n')
+          root = f'tilevideofortar-{tag[1:]}-linux-x86_64'
+          archive = Path('release-download', root + '.tar.gz')
+          digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+          expected = f'{digest}  {archive.name}\n'
+          if archive.with_suffix('.gz.sha256').read_text() != expected:
+              raise SystemExit('package checksum mismatch')
+          with tarfile.open(archive) as bundle:
+              metadata = json.load(bundle.extractfile(root + '/RELEASE.json'))
+          if (metadata['version'] != tag[1:] or metadata['dirty_source']
+                  or metadata['source_commit'] != os.environ['SOURCE_COMMIT']):
+              raise SystemExit('package source/version does not match the tagged build')
+          for system in ('ubuntu-22.04', 'ubuntu-24.04'):
+              report = Path('release-validation', f'smoke-{system}.json')
+              if json.loads(report.read_text())['status'] != 'passed':
+                  raise SystemExit(f'{system}: smoke test did not pass')
+          notes = Path('docs/releases', tag + '.md').read_text()
+          notes += (f'\n\n### 今回の配布物の検証\n\n'
+                    f'- Ubuntu 22.04でビルドし、同じアーカイブをUbuntu 22.04／24.04で実変換検証済み。\n'
+                    f'- [GitHub Actionsの実行記録]({os.environ["RUN_URL"]})。CPU検証であり、A6000実機の検証を含みません。\n'
+                    f'- ソースcommit: `{metadata["source_commit"]}`\n'
+                    f'- 配布サイズ: {archive.stat().st_size:,} bytes\n'
+                    f'- SHA256: `{digest}`\n')
+          Path('release-notes.md').write_text(notes)
+          PY
+      - name: Upload and verify assets before publication
+        run: |
+          test "$(gh api "repos/$GH_REPO/releases/$RELEASE_ID" --jq .draft)" = true
+          test "$(gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" --jq .id)" = "$RELEASE_ID"
+          git fetch --depth=1 --no-tags origin "refs/tags/$RELEASE_TAG"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$SOURCE_COMMIT"
+          gh release upload "$RELEASE_TAG" release-download/*.tar.gz release-download/*.sha256 release-validation/*.json
+          gh release download "$RELEASE_TAG" --dir uploaded-assets
+          cd uploaded-assets
+          cmp ./*.sha256 ../release-download/*.sha256
+          sha256sum -c *.sha256
+          cmp smoke-ubuntu-22.04.json ../release-validation/smoke-ubuntu-22.04.json
+          cmp smoke-ubuntu-24.04.json ../release-validation/smoke-ubuntu-24.04.json
+      - name: Publish verified release
+        run: |
+          test "$(gh api "repos/$GH_REPO/releases/$RELEASE_ID" --jq .draft)" = true
+          test "$(gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" --jq .id)" = "$RELEASE_ID"
+          git fetch --depth=1 --no-tags origin "refs/tags/$RELEASE_TAG"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$SOURCE_COMMIT"
+          gh release edit "$RELEASE_TAG" --draft=false --latest --notes-file release-notes.md

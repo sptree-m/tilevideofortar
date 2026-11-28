@@ -51,3 +51,7 @@ build/release-venv/bin/python packaging/build_linux.py \
 ソース取得にはGitHub CLIも利用する。取得済みソースを `build/vendor-ffmpeg-clean/downloads/` へ置く場合は、FFmpegビルドに `--offline` を指定できる。最終パッケージはクリーンなcommitの一時snapshotから作り、同じcommitのソースを収録する。ABI監査・同梱版の環境検査・実動画smokeに成功してから `dist/` にアーカイブとSHA256を生成する。既存の同名出力は上書きしない。
 
 GitHub Actionsの `Linux x86_64 release package` は手動実行でビルドし、その同じ配布アーカイブをUbuntu 22.04 / 24.04で検証する。実行済みかどうかと結果は、個別リリースの検証記録を参照する。
+
+`release_tag` を空にすると生成物をActionsのartifactに保存するだけで、Releaseは公開しない。既存のタグ（例: `v1.0.0`）を指定した場合、そのタグのソースから再ビルドする。事前に同じタグの添付ファイルが空のdraft Releaseと、ワークフロー側の `docs/releases/<tag>.md` を用意する。両OSの実変換試験が成功した後、公開専用jobだけに `contents: write` を付与して配布物と試験結果を添付する。アップロードしたファイルを再ダウンロードして元のSHA256・試験記録を照合し、生成物のcommit・ハッシュ・Actions実行URLを説明へ追記してから公開する。公開済みReleaseの変更と既存添付ファイルの上書きは拒否し、処理の途中でもReleaseのdraft状態・ID・タグのcommitを再確認する。途中で失敗し添付ファイルが残った場合は、その内容を確認してから再実行する。
+
+ローカルビルドとActionsビルドでは、同じアプリのソースタグでも配布物のSHA256が異なる場合がある。公開Releaseのチェックサムと実行記録をその配布物の正本として扱う。
