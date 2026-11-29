@@ -153,3 +153,9 @@ Ubuntu、多コアCPU、RTX A6000×2、HDD上の非圧縮tarを対象に、先�
 | profile違いのログが上書きされる | profile別の試験ディレクトリと採用理由を記録する |
 
 GPUなしCIの模擬選択・CPU試験と、旧ドライバー/GPU実機でのNVENC性能測定は区別する。既存のJPEG処理は変更しない。
+
+## 8GB tar・USB HDDの実装前レビュー（2026-11-29）
+
+自動選択が小さい未制御キャッシュ領域でsequentialを選び、8GB全体を読み捨てる可能性を確認した。autoの比較候補をseek/boundedへ限定し、無制限sequentialは明示指定に残す。boundedは64KiB以下のギャップ・tarあたり16MiBのdiscard上限を共有する。
+
+レビューでは、旧auto記述の統一、同一tarの複数試験領域での予算共有、ヘッダー終了時のcounter固定、通常の疎ファイルとGNU sparse tarの区別、read量での全量走査検出を確定した。tarfileが行う末尾1byteやPAXメタデータのreadをdiscard上限と混同しない。空DIR項目は無視するが、対象0枚のtarを暗黙に除去しない。先頭フォルダの可変性は利用者への確認待ちである。
