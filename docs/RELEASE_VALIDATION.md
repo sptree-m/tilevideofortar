@@ -35,3 +35,11 @@ Releaseにはこのアーカイブ・SHA256ファイルと `smoke-ubuntu-22.04.j
 - modernのSVT-AV1でも同じ完全プローブが成功した。使用中のJPEG処理とPillow依存は維持した。
 
 ここまでの実ビルド・CPU試験はDebian 13で実施した。1.1.0配布物のUbuntu 22.04／24.04検証はReleaseに記録するActions実行で別途確認する。旧ドライバー上のNVENC、A6000×2、実HDDの100時間入力での実動・最大性能は本記録では未検証である。
+
+### 1.1.0の公開済みCI配布物
+
+2026-11-29、[Actions run 46205127392](https://github.com/sptree-m/tilevideofortar/actions/runs/46205127392) のビルド・Ubuntu 22.04／24.04試験・公開jobがすべて成功し、[v1.1.0](https://github.com/sptree-m/tilevideofortar/releases/tag/v1.1.0) をlatest Releaseとして公開した。ソースはクリーンなcommit `5388233689c0b7e6d7ffde9e6941479dd64d7fe0`。各OSで同じ配布アーカイブの通常smokeに加え、nvenc11工具を明示したCPU H264の4K変換・コピー結合と工具ペア固定を検査した。
+
+公開アーカイブは131,347,872 bytes、SHA256は `cd9ea2b40be9e1626d94a99a0f63eed21df65d469aa1d3588686b2f75af1ec3c`。添付後に再ダウンロードし、元のSHA256と4つの試験JSONとの一致を確認してから公開した。GitHubのasset digestがビルド記録と一致すること、6添付ファイルがuploaded状態であることも確認した。ローカルDebianビルドのハッシュとは区別する。
+
+このUbuntu検証もCPU試験である。旧ドライバー・A6000実機のNVENC動作と性能は対象PCでの `--check-env --encoder hevc-nvenc --json` と実データ変換で確認する。
