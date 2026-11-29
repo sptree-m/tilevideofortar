@@ -35,6 +35,10 @@ class ResourceError(RuntimeError):
     """A page or selected payload exceeds the configured processing budget."""
 
 
+class ImageDirAmbiguityError(ValueError):
+    """More than one image-bearing directory matches a suffix selector."""
+
+
 @dataclass
 class ProbeSample:
     """Bounded real JPEG sequence and raw-I/O calibration regions."""
@@ -125,6 +129,7 @@ class PreparedClip:
     header_discard_bytes: int = 0
     header_seek_count: int = 0
     header_count: int = 0
+    resolved_image_dir: str | None = None
 
     def add_error(self, message: str) -> None:
         self.error_count += 1
@@ -260,6 +265,80 @@ def _member_name(member: tarfile.TarInfo, prefix: str) -> str | None:
     return name
 
 
+def _validate_image_dir_mode(mode):
+    if mode not in {"exact", "suffix"}:
+        raise ValueError("image_dir_mode must be 'exact' or 'suffix'")
+
+
+class _ImageDirectorySelector:
+    """Resolve image-bearing ancestor directories using metadata only.
+
+    A single image can witness two nested suffix matches. Keep diagnostic
+    candidates bounded; after ambiguity is certain no image list is needed.
+    Directory entries, links, and unsupported filenames never become witnesses.
+    """
+    candidate_limit = 16
+
+    def __init__(self, image_dir, mode):
+        _validate_image_dir_mode(mode)
+        self.image_dir = image_dir
+        self.mode = mode
+        self.suffix = PurePosixPath(image_dir).parts
+        self.candidates = set()
+        self.candidate_overflow = False
+        self.members = []
+
+    @property
+    def ambiguous(self):
+        return self.candidate_overflow or len(self.candidates) > 1
+
+    def add(self, member):
+        if self.mode == "exact":
+            name = _member_name(member, self.image_dir)
+            if name is not None:
+                self.members.append((name, member))
+            return
+        name = _member_name(member, "")
+        if name is None:
+            return
+        parents = PurePosixPath(name).parts[:-1]
+        matched = False
+        width = len(self.suffix)
+        for end in range(width, len(parents) + 1):
+            if parents[end - width:end] != self.suffix:
+                continue
+            matched = True
+            directory = "/".join(parents[:end])
+            if directory not in self.candidates:
+                if len(self.candidates) < self.candidate_limit:
+                    self.candidates.add(directory)
+                else:
+                    self.candidate_overflow = True
+        if self.ambiguous:
+            self.members.clear()
+        elif matched:
+            self.members.append((name, member))
+
+    def reject_ambiguity(self, path):
+        if not self.ambiguous:
+            return
+        names = sorted(self.candidates, key=natural_key)
+        shown = ", ".join(repr(name if len(name) <= 256 else name[:253] + "...") for name in names)
+        if self.candidate_overflow:
+            shown += ", ... (additional matching directories omitted)"
+        raise ImageDirAmbiguityError(
+            f"Ambiguous image-dir suffix {self.image_dir!r} in tar {str(path)!r}: {shown}. "
+            "Use --image-dir-mode exact with a full relative path, or specify a longer suffix path."
+        )
+
+    def resolve(self, path):
+        self.reject_ambiguity(path)
+        if not self.members:
+            return None, self.members
+        directory = self.image_dir if self.mode == "exact" else next(iter(self.candidates))
+        return directory, self.members
+
+
 def _sample_indices(count: int, source_fps: float, sample_fps: float) -> list[int]:
     ratio = Fraction(str(source_fps)) / Fraction(str(sample_fps))
     sample_count = (count * ratio.denominator + ratio.numerator - 1) // ratio.numerator
@@ -336,6 +415,7 @@ def _prepare_page(
     pending_bytes,
     cache_limit_bytes,
     read_mode="seek",
+    image_dir_mode="exact",
 ):
     """One reader, parallel decoders, and one cache writer for a bounded page.
 
@@ -345,6 +425,7 @@ def _prepare_page(
     """
     prefix = _validate_preparation(image_dir, source_fps, sample_fps, max_member_bytes,
                                    max_pixels, pending_bytes, cache_limit_bytes)
+    _validate_image_dir_mode(image_dir_mode)
     if read_mode not in {"seek", "bounded", "sequential"}:
         raise ValueError("read_mode must be 'seek', 'bounded' or 'sequential'")
     _check_cancel(cancel)
@@ -452,7 +533,7 @@ def _prepare_page(
                 if not path.name.lower().endswith(ARCHIVE_SUFFIXES):
                     clip.add_error("unsupported archive: only uncompressed .tar files are supported")
                     continue
-                members = []
+                selector = _ImageDirectorySelector(prefix, image_dir_mode)
                 header_started = time.monotonic()
                 try:
                     # Wrap before TarFile parses its first header so even an
@@ -466,13 +547,14 @@ def _prepare_page(
                         if member is None:
                             break
                         clip.header_count += 1
-                        name = _member_name(member, prefix)
-                        if name is not None:
-                            members.append((name, member))
+                        selector.add(member)
                         # Keep only target-camera metadata. next() uses the byte
                         # offset, so unrelated header history is unnecessary.
                         archive.members.clear()
+                except ImageDirAmbiguityError:
+                    raise
                 except ARCHIVE_READ_ERRORS + (ValueError,) as exc:
+                    selector.reject_ambiguity(path)
                     clip.add_error(f"archive read failed: {exc}")
                     continue
                 finally:
@@ -486,6 +568,7 @@ def _prepare_page(
                         # read them directly in increasing physical offset order.
                         measured_file.read_mode = "seek"
 
+                clip.resolved_image_dir, members = selector.resolve(path)
                 members.sort(key=lambda item: (natural_key(item[0]), item[1].offset))
                 clip.image_count = len(members)
                 selected = [members[sample][1]
@@ -622,6 +705,7 @@ def prepare_page(
     pending_bytes: int = 512 * 1024 ** 2,
     cache_limit_bytes: int = 2 * 1024 ** 3,
     read_mode: str = "seek",
+    image_dir_mode: str = "exact",
 ) -> list[PreparedClip]:
     """Read tar files one at a time and decode selected images concurrently.
 
@@ -631,12 +715,13 @@ def prepare_page(
     """
     _validate_preparation(image_dir, source_fps, sample_fps, max_member_bytes,
                           max_pixels, pending_bytes, cache_limit_bytes)
+    _validate_image_dir_mode(image_dir_mode)
     _check_cancel(cancel)
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
     pairs = [(Path(path), cache_dir / f"clip_{index:04d}.rgb") for index, path in enumerate(paths)]
     return _prepare_page(pairs, image_dir, source_fps, sample_fps, max_member_bytes,
-                         max_pixels, cancel, decode_pool, pending_bytes, cache_limit_bytes, read_mode)
+                         max_pixels, cancel, decode_pool, pending_bytes, cache_limit_bytes, read_mode, image_dir_mode)
 
 
 def prepare_clip(
@@ -649,11 +734,12 @@ def prepare_clip(
     max_pixels: int = 100000000,
     cancel=None,
     read_mode: str = "seek",
+    image_dir_mode: str = "exact",
 ) -> PreparedClip:
     """Compatibility wrapper preserving the caller's exact cache pathname."""
     return _prepare_page([(Path(path), Path(cache_path))], image_dir, source_fps,
                          sample_fps, max_member_bytes, max_pixels, cancel,
-                         None, 512 * 1024 ** 2, 2 * 1024 ** 3, read_mode)[0]
+                         None, 512 * 1024 ** 2, 2 * 1024 ** 3, read_mode, image_dir_mode)[0]
 
 
 def _probe_regions(offset_groups, span_limit=8 * 1024 ** 2, max_regions=2):
@@ -686,17 +772,19 @@ def sample_for_tuning(
     max_headers=2048,
     max_scan_bytes=256 * 1024 ** 2,
     logger=None,
+    image_dir_mode="exact",
 ) -> ProbeSample:
     """Collect real target-camera JPEGs without unbounded archive indexing.
 
-    Every tenth target JPEG encountered contributes to a temporal sequence.
-    Kept JPEGs are returned in natural filename order. A bounded scan may not
-    reach a camera stored late in the tar; that is a reported fallback, never a
-    reason to scan the entire dataset or substitute a different camera.
+    Exact mode retains its early, every-tenth-JPEG sampling. Suffix mode must
+    first finish the bounded metadata scan, then selects every tenth JPEG in
+    natural order and reads those payloads in physical order. An incomplete
+    suffix scan never supplies an unconfirmed camera to the startup trial.
     """
     prefix = normalize_image_dir(image_dir)
     if not prefix:
         raise ValueError("image-dir must select one camera folder")
+    _validate_image_dir_mode(image_dir_mode)
     if min(max_payload_bytes, max_images, max_headers, max_scan_bytes) <= 0:
         raise ValueError("tuning sample limits must be positive")
     if not math.isfinite(deadline):
@@ -708,12 +796,52 @@ def sample_for_tuning(
                   payload_read_bytes=0, scan_bytes=0, images=0, archives_examined=0,
                   archives_completed=0, target_images_seen=0, target_jpegs_seen=0,
                   estimated_target_images_per_archive=None, count_complete=False,
+                  image_dir_mode=image_dir_mode, resolved_directories=[],
                   limits=dict(payload_bytes=max_payload_bytes, images=max_images,
                               headers=max_headers, scan_bytes=max_scan_bytes), diagnostics=[])
     collected = []
     offset_groups = []
     completed_counts = []
     stop = False
+
+    def sample_member(archive, measured, member, name, path_index):
+        """Read a previously selected member within the shared payload budget."""
+        nonlocal stop
+        remaining_payload = max_payload_bytes - report["payload_read_bytes"] - measured.payload_read_bytes
+        if member.size <= 0 or member.size > remaining_payload or member.sparse is not None:
+            if len(report["diagnostics"]) < 16:
+                report["diagnostics"].append(f"JPEG not sampled (size/budget): {member.name}")
+            return
+        measured.phase = "payload"
+        read_start = time.monotonic()
+        try:
+            image = archive.extractfile(member)
+            if image is None:
+                return
+            blocks, remaining = [], member.size
+            with image:
+                while remaining:
+                    measured.check()
+                    block = image.read(min(1024 * 1024, remaining))
+                    if not block:
+                        raise tarfile.ReadError("truncated sampled JPEG")
+                    blocks.append(block)
+                    remaining -= len(block)
+            payload = b"".join(blocks)
+            if payload.startswith(b"\xff\xd8"):
+                collected.append((path_index, name, member.offset, payload))
+            elif len(report["diagnostics"]) < 16:
+                report["diagnostics"].append(f"invalid JPEG signature: {member.name}")
+        finally:
+            report["read_seconds"] += time.monotonic() - read_start
+            measured.phase = "header"
+        if len(collected) >= max_images:
+            report["reason"] = "image_limit"
+            stop = True
+        elif report["payload_read_bytes"] + measured.payload_read_bytes >= max_payload_bytes:
+            report["reason"] = "payload_byte_limit"
+            stop = True
+
     for path_index, path in enumerate(paths):
         if time.monotonic() >= deadline:
             report["reason"] = "deadline"
@@ -729,6 +857,8 @@ def sample_for_tuning(
         offsets = []
         target_count, jpeg_count = 0, 0
         archive_complete = False
+        resolved_dir = None
+        selector = _ImageDirectorySelector(prefix, image_dir_mode)
         try:
             with path.open("rb") as source:
                 measured = _ProbeFile(source, deadline,
@@ -753,56 +883,47 @@ def sample_for_tuning(
                             break
                         report["header_count"] += 1
                         offsets.append(member.offset)
+                        if image_dir_mode == "suffix":
+                            selector.add(member)
+                            archive.members.clear()
+                            continue
                         name = _member_name(member, prefix)
                         archive.members.clear()
                         if name is None:
                             continue
                         target_count += 1
+                        resolved_dir = prefix
                         if PurePosixPath(name).suffix.lower() not in {".jpg", ".jpeg"}:
                             continue
                         jpeg_count += 1
                         if (jpeg_count - 1) % 10:
                             continue
-                        remaining_payload = max_payload_bytes - report["payload_read_bytes"] - measured.payload_read_bytes
-                        if member.size <= 0 or member.size > remaining_payload or member.sparse is not None:
-                            if len(report["diagnostics"]) < 16:
-                                report["diagnostics"].append(f"JPEG not sampled (size/budget): {member.name}")
-                            continue
-                        measured.phase = "payload"
-                        read_start = time.monotonic()
-                        try:
-                            image = archive.extractfile(member)
-                            if image is None:
-                                continue
-                            blocks, remaining = [], member.size
-                            with image:
-                                while remaining:
-                                    measured.check()
-                                    block = image.read(min(1024 * 1024, remaining))
-                                    if not block:
-                                        raise tarfile.ReadError("truncated sampled JPEG")
-                                    blocks.append(block)
-                                    remaining -= len(block)
-                            payload = b"".join(blocks)
-                            if payload.startswith(b"\xff\xd8"):
-                                collected.append((path_index, name, member.offset, payload))
-                            elif len(report["diagnostics"]) < 16:
-                                report["diagnostics"].append(f"invalid JPEG signature: {member.name}")
-                        finally:
-                            report["read_seconds"] += time.monotonic() - read_start
-                            measured.phase = "header"
-                        if len(collected) >= max_images:
-                            report["reason"] = "image_limit"
-                            stop = True
+                        sample_member(archive, measured, member, name, path_index)
+                        if stop:
                             break
-                        if report["payload_read_bytes"] + measured.payload_read_bytes >= max_payload_bytes:
-                            report["reason"] = "payload_byte_limit"
-                            stop = True
-                            break
+                    if image_dir_mode == "suffix" and archive_complete:
+                        # No payload can be read before the whole directory
+                        # namespace has been checked, even when max_images=1.
+                        resolved_dir, members = selector.resolve(path)
+                        target_count = len(members)
+                        jpegs = sorted(
+                            ((name, member) for name, member in members
+                             if PurePosixPath(name).suffix.lower() in {".jpg", ".jpeg"}),
+                            key=lambda item: (natural_key(item[0]), item[1].offset))
+                        jpeg_count = len(jpegs)
+                        selected = jpegs[::10][:max_images - len(collected)]
+                        for name, member in sorted(selected, key=lambda item: item[1].offset_data):
+                            sample_member(archive, measured, member, name, path_index)
+                            if stop:
+                                break
         except _ProbeLimit as exc:
+            selector.reject_ambiguity(path)
             report["reason"] = str(exc)
             stop = True
+        except ImageDirAmbiguityError:
+            raise
         except ARCHIVE_READ_ERRORS + (ValueError, RecursionError) as exc:
+            selector.reject_ambiguity(path)
             if len(report["diagnostics"]) < 16:
                 report["diagnostics"].append(f"{path.name}: {type(exc).__name__}: {exc}")
             report["reason"] = "input_error"
@@ -818,6 +939,9 @@ def sample_for_tuning(
             if archive_complete:
                 report["archives_completed"] += 1
                 completed_counts.append(target_count)
+            report["resolved_directories"].append(
+                dict(tar_path=str(path), image_dir=resolved_dir,
+                     resolution_complete=archive_complete if image_dir_mode == "suffix" else True))
         if stop:
             break
     collected.sort(key=lambda item: (item[0], natural_key(item[1]), item[2]))

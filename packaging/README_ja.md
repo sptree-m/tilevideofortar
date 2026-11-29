@@ -78,7 +78,7 @@ RTX A6000はAV1エンコード非対応ですが、HEVC NVENCを使えれば正�
 
 ## 3. まず探索だけ、次に47tarで試す
 
-以下の `/data/input`、`camera/front`、出力先は実データに合わせて変更します。`--image-dir` はtarの外側のフォルダ名ではなく、**tar内の指定カメラフォルダの相対パス**です。
+以下の `/data/input`、`camera/front`、出力先は実データに合わせて変更します。`--image-dir` はtarの外側のフォルダ名ではなく、**tar内の指定カメラフォルダ**です。既定の `--image-dir-mode exact` では、tarルートからの完全な相対パスを指定します。
 
 ```sh
 # tarを探して戦略案を表示。動画や出力フォルダは作りません。
@@ -99,7 +99,19 @@ RTX A6000はAV1エンコード非対応ですが、HEVC NVENCを使えれば正�
 
 入力は非圧縮の `.tar` です。指定した1カメラの画像を1fpsへ間引き、既定では2倍速・4K30fps・左上カウンタ＋画像47枠のMP4を最大20分ごとに作ります。tarごとの実画像数から時間を計算し、終了後はENDED、未使用枠はEMPTY、画像0枚はNO IMAGESで区別します。
 
-空白入りの値は `--image-dir 'xxxx/cam undis'` のように引用符で囲みます。tar内のJPEG名に含まれる空白はそのまま扱います。同名の空ディレクトリ項目は画像として数えず、後続JPEGの探索も続けます。先頭の `xxxx` も正確な相対パスに含める方式です。
+先頭部分がtarごとに違い、`aaa/cam undis/`、`bbb/cam undis/` のように入っている場合は、suffixを使います。空白入りの引数は引用符で囲みます。tar内のJPEG名の空白もそのまま扱います。
+
+```sh
+./tilevideofortar \
+  --input '/media/user/USB HDD/tars' \
+  --image-dir 'cam undis' --image-dir-mode suffix \
+  --output /data/ssd/review-trial --limit 47 \
+  --temp-dir /data/ssd/review-cache
+```
+
+suffixはフォルダ名の並びで末尾一致させ、その配下を再帰的に読みます。各tarの全ヘッダーを確認し、画像のある候補が1つの場合に採用します。空ディレクトリ項目は候補にせず、後続JPEGも探索します。対象画像0枚のtarは配置を残して `NO IMAGES` を表示します。複数の画像入り候補があれば入れ子も含めて曖昧指定エラーで停止するため、より長いPATHや `--image-dir 'xxxx/cam undis' --image-dir-mode exact` で絞ってください。0バイト・破損JPEGも候補に数え、別フォルダへ暗黙に切り替えません。採用した完全相対フォルダはmanifestへ記録します。
+
+suffixの起動時性能試験は、予算内に全ヘッダーを確認できたtarの確定JPEGだけを使います。未完走tarの画像は使わず、以前に確定した試料もなければ診断を保存して安全な初期戦略へ戻ります。本変換では全ヘッダーを確認してからフォルダを確定します。
 
 1.1.1の `--read-mode auto` はseekと上限付きboundedを比較し、8GB tarの全量sequential読込を自動では選びません。boundedの読み捨ては64KiB以下のギャップ・tarごと16MiB以内です。ヘッダーや採用JPEGのread量は別で、OS先読みを含む実USB HDDの時間は実機で確認します。700枚なら70サンプルとなり、47tarの縮小RGBは約1.55GB/ページです。入力USB HDDと別のSSDへ `--temp-dir` と出力先を置くと、読み書きの競合を抑えられます。
 

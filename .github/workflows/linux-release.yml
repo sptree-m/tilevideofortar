@@ -210,8 +210,12 @@ jobs:
               environment.write(f'RELEASE_ID={state["id"]}\nVERIFIED_COMMIT={metadata["source_commit"]}\n')
           for system in ('ubuntu-22.04', 'ubuntu-24.04'):
               report = Path('release-validation', f'smoke-{system}.json')
-              if json.loads(report.read_text())['status'] != 'passed':
+              smoke = json.loads(report.read_text())
+              if smoke['status'] != 'passed':
                   raise SystemExit(f'{system}: smoke test did not pass')
+              for evidence in ('unique_suffix_folders', 'variable_recording_roots', 'empty_directories_ignored'):
+                  if smoke.get(evidence) is not True:
+                      raise SystemExit(f'{system}: missing suffix camera selection evidence: {evidence}')
               compatibility = json.loads(Path('release-validation', f'compat-h264-{system}.json').read_text())
               if compatibility.get('success') is not True:
                   raise SystemExit(f'{system}: explicit compatibility-tool H264 check did not pass')

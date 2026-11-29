@@ -259,6 +259,7 @@ def run_pipeline(paths, args, configs, strategy, manifest, logger, checkpoint=la
                 max_pixels=args.max_pixels, cancel=cancel, decode_pool=decoder,
                 pending_bytes=strategy.pending_bytes, cache_limit_bytes=strategy.cache_per_page_bytes,
                 read_mode=read_mode,
+                image_dir_mode=getattr(args, 'image_dir_mode', 'exact'),
             )
             workers_end, generation_end = decoder.configuration if dynamic else (decoder._max_workers, 0)
             return (clips, cache, time.monotonic() - start, offset, workers_start, workers_end,
@@ -294,6 +295,7 @@ def run_pipeline(paths, args, configs, strategy, manifest, logger, checkpoint=la
             bad = bool(clip.errors) or not clip.valid_count
             record = dict(tile=offset + index + 1, row=(index + 1) // 8 + 1, column=(index + 1) % 8 + 1,
                           tar_path=str(clip.path.relative_to(args.input)), basename=clip.path.name,
+                          resolved_image_dir=getattr(clip, 'resolved_image_dir', None),
                           image_count=clip.image_count, sample_count=clip.sample_count,
                           source_duration_seconds=clip.image_count / args.source_fps,
                           playback_frames=durations[index], playback_duration_seconds=durations[index] / args.output_fps,
@@ -311,6 +313,8 @@ def run_pipeline(paths, args, configs, strategy, manifest, logger, checkpoint=la
             totals['error_clips'] += int(bad)
             logger.info('[%d/%d] %s: 画像%d→%d枚、有効%d枚', record['tile'], len(paths), record['tar_path'],
                         clip.image_count, clip.sample_count, clip.valid_count)
+            if record['resolved_image_dir'] is not None:
+                logger.info('%s: 対象フォルダ %s', record['tar_path'], record['resolved_image_dir'])
             for error in clip.errors[:3]:
                 logger.warning('%s: %s', clip.path.name, error)
         lease = dict(page=page, clips=clips, cache=cache, remaining=0, gpus=set(), metrics=metrics)

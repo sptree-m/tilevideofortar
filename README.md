@@ -36,7 +36,7 @@ python -m tarvideo --help
 
 ## まず47tarで試す
 
-例えば、tarの中身が次の構成なら `--image-dir camera/front` を指定します。tarの外側のフォルダ名ではありません。すべてのtarに同じ固定フォルダ名を適用します。実データの場所に合わせて引数を変更してください。
+例えば、tarの中身が次の構成なら `--image-dir camera/front` を指定します。tarの外側のフォルダ名ではありません。既定の `--image-dir-mode exact` は、すべてのtarに同じ固定の相対パスを適用します。実データの場所に合わせて引数を変更してください。
 
 ```text
 /data/input/run1/sample.tar
@@ -65,7 +65,7 @@ python -m tarvideo \
   --output ./overview
 ```
 
-`--image-dir` は必須です。対象カメラのフォルダをtar内の正確な相対パスで1つ指定し、その配下だけを再帰的に読みます。`camera/front` に対して `camera/front_left` や `other/camera/front` は一致しません。対象フォルダがないtarはエラーとして記録し、他カメラで代用しません。複数カメラが混ざらないよう、空文字や `--image-dir .` によるtar全体の指定は受け付けません。
+`--image-dir` は必須です。既定のexactでは対象カメラのフォルダをtar内の正確な相対パスで1つ指定し、その配下だけを再帰的に読みます。`camera/front` に対して `camera/front_left` や `other/camera/front` は一致しません。対象フォルダがないtarはエラーとして記録し、他カメラで代用しません。複数カメラが混ざらないよう、空文字や `--image-dir .` によるtar全体の指定は受け付けません。
 
 固定フォルダ名をシェル変数にしておく場合:
 
@@ -74,6 +74,20 @@ CAMERA_DIR='camera/front'
 python -m tarvideo \
   --input /data/input --image-dir "$CAMERA_DIR" --output ./overview-front
 ```
+
+`aaa/cam undis/`、`bbb/cam undis/` のように先頭部分がtarごとに異なる場合は、1.1.1以降のsuffixを指定します。空白入りの値は引用符で囲みます。
+
+```sh
+python -m tarvideo \
+  --input '/media/user/USB HDD/tars' \
+  --image-dir 'cam undis' --image-dir-mode suffix \
+  --output /data/ssd/review-trial --limit 47 \
+  --temp-dir /data/ssd/review-cache
+```
+
+suffixはフォルダ名の並びで末尾一致させ、その配下を再帰的に対象にします。文字列の部分一致やワイルドカードではありません。各tarの全ヘッダーを確認し、画像のある候補フォルダが1つの場合だけ採用します。空DIR項目は候補にせず、対象画像0枚のtarは配置を残して `NO IMAGES` を表示します。画像のある候補が複数あれば、入れ子の場合も曖昧指定エラーで停止します。より長い `--image-dir` またはexactの完全相対パスで絞ってください。0バイト・破損画像も画像名として候補に数えます。
+
+起動時の性能試験でも、suffixでは予算内でヘッダー探索が完了し、一意に確定したtarのJPEGだけを使います。未完走tarの画像は使わず、確定済みの試料も得られなければ診断を残して安全な初期戦略へ戻ります。本変換では改めて全ヘッダーを確認し、採用した完全相対フォルダをmanifestへ記録します。
 
 ## 見方と出力
 

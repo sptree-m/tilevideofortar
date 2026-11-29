@@ -445,8 +445,11 @@ def tune_startup(paths, args, configs, strategy, resource_info, logger, *, encod
         sample = archive.sample_for_tuning(paths, args.image_dir, deadline=probe_deadline,
                                           max_payload_bytes=min(strategy.pending_bytes, 32 * MIB),
                                           max_images=16, max_headers=8192, max_scan_bytes=16 * GIB,
+                                          image_dir_mode=getattr(args, "image_dir_mode", "exact"),
                                           logger=logger)
         report["sample"] = dict(sample.report)
+    except archive.ImageDirAmbiguityError:
+        raise
     except Exception as exc:
         report["status"] = "fallback"
         return result(reason=f"real-data sample unavailable: {type(exc).__name__}: {exc}")

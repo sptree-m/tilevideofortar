@@ -315,6 +315,23 @@ class VideoIntegrationTests(unittest.TestCase):
             background = np.median(frame[100:250, 100:400], axis=(0, 1))
             np.testing.assert_allclose(background, (28, 142, 50), atol=5)
 
+    def test_suffix_camera_selection_across_different_roots_reaches_video_and_manifest(self) -> None:
+        directories = ["recording one/cam undis", "recording two/cam undis"]
+        for index, (directory, count) in enumerate(zip(directories, (11, 21))):
+            write_archive(self.inputs / f"recording {index}.tar", count,
+                          image_dir=directory, image_size=(480, 328))
+        self.run_cli("--image-dir", "cam undis", "--image-dir-mode", "suffix",
+                     "--encoder", "h264", "--read-mode", "bounded")
+        self.assert_video(self.outputs / "overview_0001.mp4", 32, "h264")
+        manifest = json.loads((self.outputs / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["image_dir_mode"], "suffix")
+        records = manifest["pages"][0]["clips"]
+        self.assertEqual([record["resolved_image_dir"] for record in records], directories)
+        self.assertEqual([record["image_count"] for record in records], [11, 21])
+        self.assertEqual([record["sample_count"] for record in records], [2, 3])
+        self.assertEqual([record["playback_frames"] for record in records], [17, 32])
+        self.assertEqual(manifest["totals"]["valid_images"], 5)
+
     def test_eight_megapixel_jpegs_survive_two_page_chunk_concatenation(self) -> None:
         image = Image.new("RGB", (4000, 2000), (20, 130, 210))
         ImageDraw.Draw(image).rectangle((500, 300, 3500, 1700), fill=(30, 160, 40))

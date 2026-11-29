@@ -119,15 +119,20 @@ def installation_digest(root):
 def make_fixture(root):
     root.mkdir()
     names = ["001_短い画像.tar", "002_長い画像.tar"]
-    for archive_name, count in zip(names, (11, 30)):
+    for archive_index, (archive_name, count) in enumerate(zip(names, (11, 30))):
+        target = f"recording {archive_index}/cam undis"
         with tarfile.open(root / archive_name, "w") as archive:
+            for directory in (target, "empty recording/cam undis"):
+                member = tarfile.TarInfo(directory + "/")
+                member.type = tarfile.DIRTYPE
+                archive.addfile(member)
             for index in reversed(range(count)):
                 color = "blue" if index >= 20 or (count == 11 and index >= 10) else "green" if index >= 10 else "red"
                 payload = base64.b64decode(JPEG_BASE64[color], validate=True)
-                members = [(f"camera/front/frame{index:05d}.jpg", payload)]
+                members = [(f"{target}/frame {index:05d}.jpg", payload)]
                 members.extend((f"camera/other{camera}/frame{index:05d}.jpg", b"unselected camera JPEG")
                                for camera in range(11))
-                members.append((f"camera/front_left/frame{index:05d}.jpg", b"similar camera name"))
+                members.append((f"recording {archive_index}/cam undis_left/frame {index:05d}.jpg", b"similar camera name"))
                 for name, data in members:
                     member = tarfile.TarInfo(name)
                     member.size = len(data)
@@ -151,6 +156,10 @@ def validate_metadata(output, archive_names):
     require(len(manifest["pages"]) == 1 and manifest["pages"][0]["frames"] == 45,
             "both tar clips must occupy one fixed page of 45 frames")
     clips = manifest["pages"][0]["clips"]
+    require(manifest.get("image_dir_mode") == "suffix", "suffix selection was not recorded")
+    require([clip.get("resolved_image_dir") for clip in clips]
+            == [f"recording {index}/cam undis" for index in range(2)],
+            "different recording roots did not resolve to the unique camera folders")
     require([clip["basename"] for clip in clips] == archive_names, "tar names/order changed")
     for clip, count, samples, frames in zip(clips, (11, 30), (2, 3), (17, 45)):
         require(clip["image_count"] == count and clip["sample_count"] == samples
@@ -306,7 +315,8 @@ def smoke(args, workspace):
     names = make_fixture(fixture)
     output = workspace / "出力 動画"
     scratch = workspace / "一時 RGB"
-    run_command([str(binary), "--input", str(fixture), "--image-dir", "camera/front",
+    run_command([str(binary), "--input", str(fixture), "--image-dir", "cam undis",
+                 "--image-dir-mode", "suffix", "--read-mode", "bounded",
                  "--output", str(output), "--encoder", "h264", "--autotune", "off",
                  "--workers", "2", "--encoder-threads", "2", "--chunk-seconds", ".2",
                  "--max-minutes", ".02", "--temp-dir", str(scratch)],
@@ -338,6 +348,7 @@ def smoke(args, workspace):
                 bundled_tools={name: str(path.relative_to(install)) for name, path in bundled.items()},
                 verification_tools={"ffmpeg": ffmpeg, "ffprobe": ffprobe}, path_shadows_unused=True,
                 fixture_images=[11, 30], playback_frames=[17, 45], csv_rows=len(rows),
+                unique_suffix_folders=True, variable_recording_roots=True, empty_directories_ignored=True,
                 decoded_ended_boundary=True, ended_persists_after_split=True, filename_preserved=True,
                 no_images_tiles=0, bundle_unchanged=True)
 

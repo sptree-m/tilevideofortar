@@ -43,7 +43,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"tilevideofortar {__version__}")
     p.add_argument("--check-env", action="store_true", help="入力・出力先を要求せず実行環境と短い4K変換を検査（--check-env --helpで詳細）")
     p.add_argument("--input", type=Path, required=True, help="非圧縮.tarの探索ルート")
-    p.add_argument("--image-dir", required=True, help="全tar共通の対象カメラ画像フォルダ（tar内の相対パス、1つのみ）")
+    p.add_argument("--image-dir", required=True, help="対象カメラ画像フォルダ（空白を含むパスは引用符で囲む）")
+    p.add_argument("--image-dir-mode", choices=["exact", "suffix"], default="exact",
+                   help="exact: tar内の完全相対パス。suffix: tarごとに異なる先頭階層の下で画像入りフォルダを一意に選択")
     p.add_argument("--output", type=Path, required=True, help="新規または空の出力フォルダ")
     p.add_argument("--depth", type=int, default=4, help="探索ディレクトリ深度（ルート直下=0）")
     p.add_argument("--source-fps", type=float, default=10, help="入力画像の撮影fps（等間隔前提）")
@@ -231,6 +233,7 @@ def run(args: argparse.Namespace, paths: list[Path], started_at=None) -> int:
     manifest = {
         'schema_version': 4, 'status': 'running', 'created_at': datetime.now(timezone.utc).isoformat(),
         'input_root': str(args.input), 'image_dir': args.image_dir,
+        'image_dir_mode': getattr(args, 'image_dir_mode', 'exact'),
         'settings': vars(args).copy(), 'frame_ranges': 'end-exclusive',
         'encoder': None, 'encoders': [], 'strategy': None, 'font': None,
         'pages': [], 'parts': [], 'errors': [],

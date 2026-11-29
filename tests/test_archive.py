@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import io
-from concurrent.futures import CancelledError, ThreadPoolExecutor
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from pathlib import Path
 import tarfile
 import tempfile
@@ -951,6 +951,146 @@ class ReadModeAndTuningTests(unittest.TestCase):
         self.assertFalse(report["chosen_from_trials"])
         self.assertEqual(report["reason"], "failed_or_incomplete_trials_fallback_seek")
         self.assertTrue(all(source.closed for source in handles))
+
+
+class SuffixSelectionSafetyTests(unittest.TestCase):
+    """Configuration errors and ambiguous camera selectors fail without mixing data."""
+
+    setUp = ReadModeAndTuningTests.setUp
+    tar = ReadModeAndTuningTests.tar
+    jpeg = staticmethod(ReadModeAndTuningTests.jpeg)
+
+    def test_invalid_image_dir_mode_is_rejected_before_any_file_or_cache_access(self):
+        path = self.root / "unopened.tar"
+        cache = self.root / "uncreated-cache"
+        operations = (
+            lambda mode: archive_module.prepare_clip(path, "cam undis", cache / "clip.rgb",
+                                                      image_dir_mode=mode),
+            lambda mode: archive_module.prepare_page([path], "cam undis", cache,
+                                                      image_dir_mode=mode),
+            lambda mode: archive_module.sample_for_tuning([path], "cam undis", time.monotonic() + 3,
+                                                           image_dir_mode=mode),
+        )
+        for index, operation in enumerate(operations):
+            for mode in ("suffixx", "", None):
+                with self.subTest(api=index, mode=mode), \
+                     mock.patch.object(Path, "open") as opened, \
+                     mock.patch.object(Path, "mkdir") as mkdir, \
+                     mock.patch("tarvideo.archive.tarfile.open") as tar_opened:
+                    with self.assertRaisesRegex(ValueError, "image_dir_mode"):
+                        operation(mode)
+                    opened.assert_not_called()
+                    mkdir.assert_not_called()
+                    tar_opened.assert_not_called()
+        self.assertFalse(cache.exists())
+
+    def test_ambiguity_diagnostic_bounds_candidates_and_paths_and_gives_resolution(self):
+        directories = [f"entry{index:03d}/{'long-segment-' * 30}/cam undis" for index in range(40)]
+        path = self.tar([(f"{directory}/0.jpg", b"") for directory in directories], "many-cameras.tar")
+        with mock.patch("tarvideo.archive._decode_image") as decoded, \
+             mock.patch.object(tarfile.TarFile, "extractfile") as extracted:
+            with self.assertRaises(archive_module.ImageDirAmbiguityError) as raised:
+                prepare_clip(path, "cam undis", self.root / "ambiguous.rgb", image_dir_mode="suffix")
+        message = str(raised.exception)
+        self.assertIn(str(path), message)
+        self.assertIn("'cam undis'", message)
+        self.assertIn("--image-dir-mode exact", message)
+        self.assertIn("full relative path", message)
+        self.assertIn("longer suffix", message)
+        self.assertIn("additional matching directories omitted", message)
+        self.assertEqual(message.count("'entry"), 16)
+        self.assertNotIn(directories[0], message)  # Each long candidate path is shortened.
+        self.assertNotIn("entry039", message)
+        self.assertLess(len(message), 6000)
+        self.assertFalse((self.root / "ambiguous.rgb").exists())
+        decoded.assert_not_called()
+        extracted.assert_not_called()
+
+    def test_later_suffix_ambiguity_deletes_completed_page_cache_and_preserves_other_files(self):
+        first = self.tar([("a/cam undis/0.jpg", self.jpeg(40))], "first.tar")
+        ambiguous = self.tar([("b/cam undis/0.jpg", self.jpeg(80)),
+                              ("c/cam undis/0.jpg", self.jpeg(120))], "ambiguous.tar")
+        cache = self.root / "cache"
+        cache.mkdir()
+        marker = cache / "unrelated.txt"
+        marker.write_text("keep this unrelated file", encoding="utf-8")
+        first_cache = cache / "clip_0000.rgb"
+        original_open = Path.open
+        writers = []
+        saw_completed_cache = []
+
+        class ImmediatePool:
+            _max_workers = 1
+
+            def submit(self, function, *args, **kwargs):
+                result = Future()
+                try:
+                    result.set_result(function(*args, **kwargs))
+                except BaseException as exc:
+                    result.set_exception(exc)
+                return result
+
+        def observed_open(opened_path, *args, **kwargs):
+            if opened_path == ambiguous:
+                self.assertEqual(first_cache.stat().st_size, archive_module.FRAME_BYTES)
+                self.assertTrue(writers[0].closed)
+                saw_completed_cache.append(True)
+            opened = original_open(opened_path, *args, **kwargs)
+            if args and args[0] == "w+b":
+                writers.append(opened)
+            return opened
+
+        with mock.patch.object(Path, "open", new=observed_open):
+            with self.assertRaises(archive_module.ImageDirAmbiguityError):
+                archive_module.prepare_page([first, ambiguous], "cam undis", cache,
+                                            image_dir_mode="suffix", decode_pool=ImmediatePool())
+        self.assertEqual(saw_completed_cache, [True])
+        self.assertEqual(list(cache.iterdir()), [marker])
+        self.assertEqual(marker.read_text(encoding="utf-8"), "keep this unrelated file")
+        self.assertTrue(all(writer.closed for writer in writers))
+
+    def test_later_suffix_ambiguity_drains_decoder_before_removing_active_cache(self):
+        first = self.tar([("a/cam undis/0.jpg", self.jpeg(40))], "first.tar")
+        ambiguous = self.tar([("b/cam undis/0.jpg", self.jpeg(80)),
+                              ("c/cam undis/0.jpg", self.jpeg(120))], "ambiguous.tar")
+        cache = self.root / "active-cache"
+        first_cache = cache / "clip_0000.rgb"
+        decode_started = threading.Event()
+        ambiguity_seen = threading.Event()
+        release_decode = threading.Event()
+        original_decode = archive_module._decode_image
+        original_reject = archive_module._ImageDirectorySelector.reject_ambiguity
+
+        def blocked_decode(payload, max_pixels):
+            decode_started.set()
+            if not release_decode.wait(5):
+                raise RuntimeError("test decoder timed out")
+            return original_decode(payload, max_pixels)
+
+        def observed_reject(selector, path):
+            if selector.ambiguous:
+                ambiguity_seen.set()
+            return original_reject(selector, path)
+
+        with ThreadPoolExecutor(max_workers=1) as decoders, \
+             ThreadPoolExecutor(max_workers=1) as reader, \
+             mock.patch("tarvideo.archive._decode_image", side_effect=blocked_decode), \
+             mock.patch.object(archive_module._ImageDirectorySelector, "reject_ambiguity", new=observed_reject):
+            prepared = reader.submit(archive_module.prepare_page, [first, ambiguous], "cam undis", cache,
+                                     image_dir_mode="suffix", decode_pool=decoders)
+            try:
+                self.assertTrue(decode_started.wait(3))
+                self.assertTrue(ambiguity_seen.wait(3))
+                self.assertTrue(first_cache.exists())
+                self.assertFalse(prepared.done())
+            finally:
+                release_decode.set()
+            with self.assertRaises(archive_module.ImageDirAmbiguityError):
+                prepared.result(timeout=10)
+            self.assertFalse(first_cache.exists())
+            # A page error must not close the caller-owned shared decoder pool.
+            self.assertEqual(decoders.submit(lambda: 7).result(timeout=3), 7)
+        self.assertEqual(list(cache.iterdir()), [])
 
 
 if __name__ == "__main__":

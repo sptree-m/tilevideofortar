@@ -16,6 +16,7 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image
 
+from tarvideo import archive
 from tarvideo.encoder import EncoderConfig
 from tarvideo.resources import GIB, MIB, ResourceInfo, Strategy
 from tarvideo.tuning import AdaptiveDecodePool, RuntimeController, _RepresentativeFrames, tune_startup
@@ -243,6 +244,23 @@ class TuningTests(unittest.TestCase):
         self.assertEqual(sampled.call_args.kwargs["max_headers"], 8192)
         self.assertEqual(sampled.call_args.kwargs["max_scan_bytes"], 16 * GIB)
         self.assertLessEqual(sampled.call_args.kwargs["max_payload_bytes"], 32 * MIB)
+        self.assertEqual(sampled.call_args.kwargs["image_dir_mode"], "exact")
+
+    def test_suffix_image_dir_mode_reaches_bounded_startup_sampling(self):
+        self.args.image_dir_mode = "suffix"
+        result, sampled = self.call()
+        self.assertEqual(sampled.call_args.kwargs["image_dir_mode"], "suffix")
+        self.assertEqual(sampled.call_args.kwargs["max_headers"], 8192)
+        self.assertTrue(result.report["trials"])
+
+    def test_ambiguous_suffix_camera_is_fatal_instead_of_safe_resource_fallback(self):
+        self.args.image_dir_mode = "suffix"
+        ambiguous = archive.ImageDirAmbiguityError("multiple image folders: aaa/cam undis, bbb/cam undis")
+        with patch("tarvideo.tuning.archive.sample_for_tuning", side_effect=ambiguous), \
+                self.assertRaises(archive.ImageDirAmbiguityError) as raised:
+            tune_startup([self.root / "input.tar"], self.args, self.configs,
+                         self.strategy, self.info, self.logger)
+        self.assertIs(raised.exception, ambiguous)
 
     def test_manual_workers_threads_read_mode_and_chunk_are_preserved(self):
         self.args.workers = 3
