@@ -26,3 +26,12 @@
 公開アーカイブは `tilevideofortar-1.0.0-linux-x86_64.tar.gz`、109,664,420 bytes、SHA256は `ec658bc167a4eeb8f3cab2557d2c12f5b8e73af6b54f99c01fa7cb029ecb4c8e`。Releaseから再ダウンロードしたアーカイブのSHA256を元のチェックサムと照合し、両OSの試験JSONも元の記録との一致を確認してから公開した。GitHub側のasset digestもビルド記録と一致する。
 
 Releaseにはこのアーカイブ・SHA256ファイルと `smoke-ubuntu-22.04.json`、`smoke-ubuntu-24.04.json` を添付した。Ubuntu両環境の確認はCPU試験であり、A6000×2・実HDD・100時間入力の性能検証は含まない。配布物ごとにハッシュが異なるため、公開版を取得するときはReleaseに添付したチェックサムを使用する。
+
+## 1.1.0のNVENC API互換構成（2026-11-29）
+
+- 配布用に固定したPython依存と既存modernの専用FFmpegを使い、全240テストが43.627秒で成功した。[実行ログ](nvenc-compat-test-results.txt) を保存した。新API失敗から旧APIへの選択、同品質の候補比較、GPU集合ごとの資源計画、期限・中断・明示工具固定・不整合GPU subset・工具混在拒否・配布元SHA検査を含む。GPU選択は模擬試験である。
+- nvenc11は同じFFmpeg 7.1.5、NVENC API 11.0の固定ヘッダー、x264から実ビルドした。ffmpeg／ffprobeの2 ELFを監査し、最大GLIBC 2.28・未解決依存なしで成功した。
+- 実際のnvenc11工具を明示したCPU H264の環境検査が成功した。JPEG縮小・日本語描画・4K30・2チャンク結合・ffprobeを確認した。互換性プローブ自体も2＋3フレームのコピー結合、PTS/DTS、色タグ、faststart、出力を実デコードした8×8 RGBパッチのフレーム順・色を検査する。
+- modernのSVT-AV1でも同じ完全プローブが成功した。使用中のJPEG処理とPillow依存は維持した。
+
+ここまでの実ビルド・CPU試験はDebian 13で実施した。1.1.0配布物のUbuntu 22.04／24.04検証はReleaseに記録するActions実行で別途確認する。旧ドライバー上のNVENC、A6000×2、実HDDの100時間入力での実動・最大性能は本記録では未検証である。

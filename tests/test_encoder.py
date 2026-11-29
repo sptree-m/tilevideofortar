@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -14,7 +15,9 @@ import numpy as np
 from tarvideo.encoder import (
     EncoderConfig, EncoderError, FrameEncoder, _output_options, _rate, _resolved, select_encoder,
     select_encoders, concat_fragments, benchmark_encoders, EncoderCancelledError, _run_cancellable,
+    select_encoder_groups, EncoderSelectionError, EncoderProbeTimeout, _verify_encoder_group, _probe_pixels,
 )
+from tarvideo.bundled import FFmpegProfile
 
 
 class EncoderTests(unittest.TestCase):
@@ -469,6 +472,204 @@ class EncoderTests(unittest.TestCase):
                     self.assertLess(abs(int(rgb[index, 0, 0, 0]) - level), 10)
                 payload = output.read_bytes()
                 self.assertLess(payload.index(b"moov"), payload.index(b"mdat"))
+
+
+class EncoderGroupSelectionTests(unittest.TestCase):
+    @staticmethod
+    def profiles():
+        return [FFmpegProfile("modern", "/bundle/bin/ffmpeg", "/bundle/bin/ffprobe",
+                              ("av1-nvenc", "hevc-nvenc", "svt-av1", "h264"), True),
+                FFmpegProfile("nvenc11", "/bundle/bin/nvenc11/ffmpeg", "/bundle/bin/nvenc11/ffprobe",
+                              ("hevc-nvenc",), True)]
+
+    def select_fake(self, behavior, *, encoder="auto", allow_bundled=True, deadline=None):
+        calls = []
+        def verify(config, directory, indices, **kwargs):
+            calls.append((config.ffmpeg_profile, config.encoder, tuple(indices)))
+            return behavior(config, indices)
+        with tempfile.TemporaryDirectory() as temp, \
+                patch("tarvideo.encoder.ffmpeg_profiles", return_value=self.profiles()) as discover, \
+                patch("tarvideo.encoder.resolve_ffmpeg", side_effect=lambda path: path), \
+                patch("tarvideo.encoder.resolve_ffprobe", side_effect=lambda path, **kwargs: str(Path(path).with_name("ffprobe"))), \
+                patch("tarvideo.encoder._verify_encoder_group", side_effect=verify):
+            selection = select_encoder_groups(EncoderConfig(encoder=encoder), Path(temp), [0, 1],
+                                              allow_bundled=allow_bundled, deadline=deadline)
+            self.assertTrue((Path(temp) / "capability-selection.json").is_file())
+            self.assertEqual(discover.call_args.kwargs["allow_bundled"], allow_bundled)
+        return selection, calls
+
+    def test_modern_failure_tries_legacy_before_cpu_and_retains_both_devices(self):
+        def behavior(config, indices):
+            return [replace(_resolved(config, config.encoder), gpu=index) for index in indices] if config.ffmpeg_profile == "nvenc11" else []
+        selection, calls = self.select_fake(behavior)
+        self.assertEqual(calls, [("modern", "av1-nvenc", (0, 1)), ("modern", "hevc-nvenc", (0, 1)),
+                                 ("nvenc11", "hevc-nvenc", (0, 1))])
+        self.assertEqual([config.gpu for config in selection.groups[0]], [0, 1])
+        self.assertEqual(selection.groups[0][0].ffmpeg_profile, "nvenc11")
+        self.assertEqual(selection.report["profiles"][1]["nvenc_api"], "11.0")
+        self.assertEqual(selection.report["profiles"][1]["minimum_linux_driver"], "455.28")
+        self.assertTrue(selection.report["groups"][0]["cross_gpu_concat_verified"])
+
+    def test_both_hevc_profiles_are_returned_for_same_codec_performance_comparison(self):
+        def behavior(config, indices):
+            return [replace(_resolved(config, config.encoder), gpu=index) for index in indices] if config.encoder == "hevc-nvenc" else []
+        selection, _ = self.select_fake(behavior)
+        self.assertEqual([group[0].ffmpeg_profile for group in selection.groups], ["modern", "nvenc11"])
+        self.assertTrue(all(group[0].encoder == "hevc-nvenc" for group in selection.groups))
+
+    def test_verified_av1_keeps_existing_codec_priority(self):
+        selection, calls = self.select_fake(lambda config, indices: [replace(_resolved(config, config.encoder), gpu=0)])
+        self.assertEqual(calls, [("modern", "av1-nvenc", (0, 1))])
+        self.assertEqual(selection.report["selected_codec"], "av1-nvenc")
+        self.assertFalse(selection.report["groups"][0]["cross_gpu_concat_verified"])
+
+    def test_cpu_fallback_is_after_all_gpu_profile_groups_and_keeps_primary_tool(self):
+        selection, calls = self.select_fake(lambda config, indices: [_resolved(config, config.encoder)] if config.encoder == "svt-av1" else [])
+        self.assertEqual(calls[-1], ("modern", "svt-av1", (0, 1)))
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(selection.groups[0][0].ffmpeg, "/bundle/bin/ffmpeg")
+        self.assertEqual(selection.report["groups"][0]["gpu_indices"], [])
+        self.assertTrue(selection.report["groups"][0]["concat_verified"])
+        self.assertFalse(selection.report["groups"][0]["cross_gpu_concat_verified"])
+
+    def test_explicit_tool_flag_is_forwarded_and_explicit_nvenc_never_uses_cpu(self):
+        selection, calls = self.select_fake(lambda config, indices: [_resolved(config, config.encoder)],
+                                             encoder="hevc-nvenc", allow_bundled=False)
+        self.assertTrue(selection.groups)
+        self.assertTrue(all(call[1] == "hevc-nvenc" for call in calls))
+
+    def test_missing_bundled_ffprobe_does_not_fall_back_to_path(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            executable = root / "ffmpeg"
+            executable.write_text("#!/bin/sh\nexit 0\n")
+            executable.chmod(0o755)
+            profile = FFmpegProfile("modern", str(executable), str(root / "ffprobe"), ("h264",), True)
+            with patch("tarvideo.encoder.ffmpeg_profiles", return_value=[profile]), \
+                    patch("tarvideo.encoder._verify_encoder_group") as verify:
+                with self.assertRaises(EncoderSelectionError) as raised:
+                    select_encoder_groups(EncoderConfig(encoder="h264"), root)
+                verify.assert_not_called()
+            self.assertEqual(raised.exception.report["profiles"][0]["status"], "unavailable")
+            self.assertIn("ffprobe", raised.exception.report["profiles"][0]["reason"])
+
+    def test_expired_budget_records_unattempted_instead_of_unsupported(self):
+        with tempfile.TemporaryDirectory() as temp, \
+                patch("tarvideo.encoder.ffmpeg_profiles", return_value=self.profiles()), \
+                patch("tarvideo.encoder.resolve_ffmpeg", side_effect=lambda path: path), \
+                patch("tarvideo.encoder.resolve_ffprobe", return_value="/bundle/ffprobe"), \
+                patch("tarvideo.encoder._verify_encoder_group") as verify:
+            with self.assertRaises(EncoderSelectionError) as raised:
+                select_encoder_groups(EncoderConfig(), Path(temp), deadline=time.monotonic() - 1)
+            self.assertTrue(raised.exception.report["incomplete"])
+            self.assertTrue(all(item["status"] == "not_attempted" for item in raised.exception.report["attempts"]))
+            verify.assert_not_called()
+
+    def test_attempt_timeout_is_preserved_before_global_deadline(self):
+        with tempfile.TemporaryDirectory() as temp, patch("tarvideo.encoder._probe_fragments", side_effect=EncoderProbeTimeout("10 second attempt limit")):
+            attempts = []
+            group = _verify_encoder_group(_resolved(EncoderConfig(), "hevc-nvenc"), Path(temp), [0],
+                                          deadline=time.monotonic() + 30, cancel=None, attempts=attempts)
+            self.assertEqual(group, [])
+            self.assertEqual(attempts[0]["status"], "timeout")
+
+    def test_cross_device_join_incompatibility_keeps_verified_singleton(self):
+        for different_headers in (True, False):
+            with self.subTest(different_headers=different_headers), tempfile.TemporaryDirectory() as temp:
+                attempts, joins = [], []
+                def fragments(config, directory, media, deadline, external_cancel):
+                    paths = [media / f"{config.gpu}-{index}.mp4" for index in (0, 1)]
+                    for path in paths:
+                        path.write_bytes(b"synthetic")
+                    return config, paths, {"extradata_hash": str(config.gpu) if different_headers else "same"}
+                def join(configs, paths, directory, deadline, external_cancel):
+                    joins.append(([config.gpu for config in configs], len(paths)))
+                    if len(configs) > 1:
+                        raise EncoderError("cross-device sequence-header mismatch")
+                with patch("tarvideo.encoder._probe_fragments", side_effect=fragments), \
+                        patch("tarvideo.encoder._probe_join", side_effect=join):
+                    groups = _verify_encoder_group(_resolved(EncoderConfig(), "hevc-nvenc"), Path(temp), [0, 1],
+                                                   deadline=time.monotonic() + 5, cancel=None, attempts=attempts)
+                self.assertEqual([config.gpu for config in groups], [0])
+                self.assertEqual(joins, [([0, 1], 4), ([0], 2)])
+                self.assertEqual([attempt["status"] for attempt in attempts], ["supported", "excluded"])
+                self.assertFalse(attempts[0]["cross_gpu_concat_verified"])
+                self.assertFalse(list(Path(temp).rglob("*.mp4")))
+
+    def test_supported_group_join_contains_two_chunks_from_every_gpu(self):
+        attempts, seen = [], []
+        def fragments(config, directory, media, deadline, external_cancel):
+            return config, [media / f"{config.gpu}-0.mp4", media / f"{config.gpu}-1.mp4"], {"extradata_hash": "same"}
+        with tempfile.TemporaryDirectory() as temp, patch("tarvideo.encoder._probe_fragments", side_effect=fragments), \
+                patch("tarvideo.encoder._probe_join", side_effect=lambda configs, paths, *args: seen.append((len(configs), len(paths)))):
+            group = _verify_encoder_group(_resolved(EncoderConfig(), "hevc-nvenc"), Path(temp), [0, 1],
+                                          deadline=time.monotonic() + 5, cancel=None, attempts=attempts)
+        self.assertEqual(seen, [(2, 4)])
+        self.assertEqual(len(group), 2)
+        self.assertTrue(all(attempt["cross_gpu_concat_verified"] for attempt in attempts))
+
+    def test_decoded_pixels_check_color_order_count_and_use_selected_profile(self):
+        expected = np.array([(25, 50, 160), (75, 50, 160),
+                             (25, 80, 160), (75, 80, 160), (125, 80, 160)] * 2, dtype=np.uint8)
+        valid = np.broadcast_to(expected[:, None, None, :], (10, 8, 8, 3)).copy()
+        config = _resolved(EncoderConfig(ffmpeg="/bundle/bin/nvenc11/ffmpeg", ffmpeg_profile="nvenc11"), "hevc-nvenc")
+        cancel = threading.Event()
+        deadline = time.monotonic() + 1
+        for label, pixels in (("valid", valid), ("black", np.zeros_like(valid)),
+                              ("reordered", valid[::-1]), ("missing", valid[:-1])):
+            def run(command, **kwargs):
+                self.assertEqual(command[0], config.ffmpeg)
+                self.assertEqual(kwargs["deadline"], deadline)
+                self.assertIs(kwargs["cancel"], cancel)
+                kwargs["stdout"].write(pixels.tobytes())
+                return 0
+            with self.subTest(label=label), patch("tarvideo.encoder._run_cancellable", side_effect=run):
+                if label == "valid":
+                    _probe_pixels(config, Path("joined.mp4"), 2, cancel, deadline)
+                else:
+                    with self.assertRaises(EncoderError):
+                        _probe_pixels(config, Path("joined.mp4"), 2, cancel, deadline)
+
+    def test_cancel_reaps_blocked_probe_writer_and_removes_media(self):
+        external = threading.Event()
+        timer = threading.Timer(0.08, external.set)
+        writers = []
+        class Writer:
+            def __init__(self, config, path, log):
+                self.stopped = threading.Event()
+                self.frames = 0
+                path.write_bytes(b"partial")
+                writers.append(self)
+            def write(self, frame):
+                self.stopped.wait(2)
+                raise EncoderError("aborted")
+            def finish(self):
+                raise AssertionError("must abort incomplete writer")
+            def abort(self):
+                self.stopped.set()
+        config = _resolved(EncoderConfig(), "hevc-nvenc")
+        with tempfile.TemporaryDirectory() as temp, patch("tarvideo.encoder.select_encoders", return_value=[config]), \
+                patch("tarvideo.encoder.FrameEncoder", Writer):
+            timer.start()
+            try:
+                with self.assertRaises(EncoderCancelledError):
+                    _verify_encoder_group(config, Path(temp), [0], deadline=time.monotonic() + 30,
+                                          cancel=external, attempts=[])
+            finally:
+                timer.join()
+            self.assertTrue(writers and all(writer.stopped.is_set() for writer in writers))
+            self.assertFalse(list(Path(temp).rglob("*.mp4")))
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
+    def test_real_cpu_group_passes_full_feature_probe_without_claiming_gpu_validation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            selection = select_encoder_groups(EncoderConfig(encoder="h264", threads=2), Path(temp),
+                                              allow_bundled=False, deadline=time.monotonic() + 10)
+            self.assertTrue(selection.groups)
+            self.assertEqual(selection.report["selected_codec"], "h264")
+            self.assertTrue(selection.report["groups"][0]["concat_verified"])
+            self.assertFalse(selection.report["groups"][0]["cross_gpu_concat_verified"])
+            self.assertFalse(list(Path(temp).rglob("*.mp4")))
 
 
 if __name__ == "__main__":
