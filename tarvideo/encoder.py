@@ -18,6 +18,7 @@ import threading
 import time
 from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from collections.abc import Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path
@@ -25,6 +26,7 @@ from pathlib import Path
 import numpy as np
 
 from .process_env import external_command_env
+from .bundled import ffmpeg_profiles
 
 
 LOG = logging.getLogger(__name__)
@@ -33,6 +35,10 @@ WIDTH, HEIGHT = 3840, 2160
 
 class EncoderError(RuntimeError):
     """An encoder could not be initialized or did not finish successfully."""
+
+
+class EncoderProbeTimeout(EncoderError):
+    timed_out = True
 
 
 class EncoderCancelledError(CancelledError):
@@ -93,6 +99,19 @@ class EncoderConfig:
     threads: int = 4
     ffmpeg: str = "ffmpeg"
     gpu: int = 0
+    ffmpeg_profile: str = "external"
+
+
+@dataclass
+class EncoderSelection:
+    groups: list[list[EncoderConfig]]
+    report: dict
+
+
+class EncoderSelectionError(EncoderError):
+    def __init__(self, message: str, report: dict):
+        super().__init__(message)
+        self.report = report
 
 
 def _rate(value: str) -> float:
@@ -185,10 +204,12 @@ def resolve_ffmpeg(ffmpeg: str = "ffmpeg") -> str:
     return os.path.abspath(executable)
 
 
-def resolve_ffprobe(ffmpeg: str) -> str:
+def resolve_ffprobe(ffmpeg: str, *, allow_path_fallback: bool = True) -> str:
     """Use an executable companion ffprobe, then the user's PATH."""
     companion = str(Path(resolve_ffmpeg(ffmpeg)).with_name("ffprobe"))
-    executable = shutil.which(companion) or shutil.which("ffprobe")
+    executable = shutil.which(companion)
+    if executable is None and allow_path_fallback:
+        executable = shutil.which("ffprobe")
     if executable is None:
         raise EncoderError(
             "ffprobeが見つかりません。選択したFFmpegと同じフォルダかPATHへffprobeを用意してください"
@@ -231,7 +252,7 @@ def _probe(
                     cancel=cancel,
                 )
             except TimeoutError as exc:
-                raise EncoderError(f"{config.encoder}の4K事前テストがタイムアウトしました: {log_path}") from exc
+                raise EncoderProbeTimeout(f"{config.encoder}の4K事前テストがタイムアウトしました: {log_path}") from exc
         if status:
             raise EncoderError(f"{config.encoder}の4K事前テストに失敗しました: {log_path}\n{_tail(log_path)}")
         if config.encoder == "svt-av1":
@@ -277,7 +298,7 @@ def select_encoders(
         config = replace(config, bitrate=str(int(maxrate)))
         LOG.info("平均目標ビットレートを最大レートに合わせました: %s", config.bitrate)
     executable = resolve_ffmpeg(config.ffmpeg)
-    ffprobe = resolve_ffprobe(executable)
+    ffprobe = resolve_ffprobe(executable, allow_path_fallback=config.ffmpeg_profile == "external")
     config = replace(config, ffmpeg=executable)
     for name, tool_path in (("ffmpeg", executable), ("ffprobe", ffprobe)):
         version_path = output_dir / f"{name}_version.log"
@@ -301,6 +322,7 @@ def select_encoders(
             raise EncoderError(f"{name}のバージョン取得に失敗しました: {version_path}")
     candidates = ["av1-nvenc", "hevc-nvenc", "svt-av1"] if config.encoder == "auto" else [config.encoder]
     failures: list[str] = []
+    timed_out = False
     for candidate in candidates:
         try:
             resolved = _resolved(config, candidate)
@@ -320,6 +342,7 @@ def select_encoders(
                 else:
                     _probe(gpu_config, output_dir, deadline=deadline, cancel=cancel)
             except EncoderError as exc:
+                timed_out = timed_out or bool(getattr(exc, "timed_out", False))
                 failures.append(str(exc))
                 LOG.warning("%s GPU%dは使用できません: %s", candidate, index, exc)
                 continue
@@ -331,7 +354,8 @@ def select_encoders(
             matching.append(gpu_config)
         if matching:
             return matching
-    raise EncoderError(
+    error_type = EncoderProbeTimeout if timed_out else EncoderError
+    raise error_type(
         "利用可能なエンコーダーがありません。GPU/ドライバー/FFmpeg/SVT-AV1を確認するか、"
         "--encoder h264 を指定してください。\n" + "\n".join(failures)
     )
@@ -345,6 +369,359 @@ def select_encoder(
     return select_encoders(config, output_dir, deadline=deadline, cancel=cancel)[0]
 
 
+@contextmanager
+def _probe_guard(deadline: float, external_cancel: threading.Event | None):
+    """Interrupt blocking RGB writes/flush and propagate the cancellation kind."""
+    stop = threading.Event()
+    done = threading.Event()
+    expired = threading.Event()
+    lock = threading.Lock()
+    active = [None]
+
+    def abort():
+        stop.set()
+        with lock:
+            writer = active[0]
+        if writer is not None:
+            writer.abort()
+
+    def watch():
+        while not done.wait(0.025):
+            if external_cancel is not None and external_cancel.is_set():
+                abort()
+                return
+            if time.monotonic() >= deadline:
+                expired.set()
+                abort()
+                return
+
+    def register(writer):
+        with lock:
+            active[0] = writer
+        if stop.is_set():
+            writer.abort()
+            raise EncoderCancelledError("互換性検査を中断しました")
+
+    def unregister():
+        with lock:
+            active[0] = None
+
+    if external_cancel is not None and external_cancel.is_set():
+        raise EncoderCancelledError("互換性検査を中断しました")
+    if time.monotonic() >= deadline:
+        raise TimeoutError("互換性検査の時間予算を使い切りました")
+    watcher = threading.Thread(target=watch, name="encoder-capability-deadline", daemon=True)
+    watcher.start()
+    try:
+        try:
+            yield stop, register, unregister
+        except Exception as exc:
+            if external_cancel is not None and external_cancel.is_set():
+                raise EncoderCancelledError("互換性検査を中断しました") from exc
+            if expired.is_set() or time.monotonic() >= deadline:
+                raise TimeoutError("互換性検査の時間予算を使い切りました") from exc
+            raise
+        if external_cancel is not None and external_cancel.is_set():
+            raise EncoderCancelledError("互換性検査を中断しました")
+        if expired.is_set() or time.monotonic() >= deadline:
+            raise TimeoutError("互換性検査の時間予算を使い切りました")
+    finally:
+        done.set()
+        abort()
+        watcher.join()
+
+
+def _probe_timeline(config, path, count, cancel, deadline):
+    ffprobe = resolve_ffprobe(config.ffmpeg, allow_path_fallback=config.ffmpeg_profile == "external")
+    command = [ffprobe, "-v", "error", "-show_packets", "-select_streams", "v:0",
+               "-show_entries", "packet=pts,dts,duration,flags", "-of", "json", str(path)]
+    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+        status = _run_cancellable(command, stdout=output, stderr=errors, cancel=cancel, deadline=deadline)
+        output.seek(0)
+        if status:
+            errors.seek(0)
+            raise EncoderError("結合後のpacket検査に失敗しました: " + errors.read().decode("utf-8", "replace")[-1000:])
+        try:
+            packets = json.loads(output.read())["packets"]
+            pts = sorted(int(packet["pts"]) for packet in packets)
+            dts = [int(packet["dts"]) for packet in packets]
+            if (len(packets) != count or pts != list(range(0, count * 1000, 1000))
+                    or any(b - a != 1000 for a, b in zip(dts, dts[1:]))
+                    or any(int(packet.get("duration", 0)) != 1000 for packet in packets)
+                    or "K" not in packets[0].get("flags", "")):
+                raise ValueError("PTS/DTS/duration/keyframeが一定30fpsの契約と一致しません")
+        except (ValueError, KeyError, TypeError, IndexError) as exc:
+            raise EncoderError(f"結合後の時刻検査に失敗しました: {exc}") from exc
+    # Inspect root MP4 atoms, rather than matching arbitrary bytes in payloads.
+    atoms = []
+    with path.open("rb") as source:
+        while header := source.read(8):
+            if len(header) != 8:
+                break
+            size, name = int.from_bytes(header[:4], "big"), header[4:]
+            header_size = 8
+            if size == 1:
+                size, header_size = int.from_bytes(source.read(8), "big"), 16
+            atoms.append(name)
+            if size < header_size:
+                break
+            source.seek(size - header_size, 1)
+    if b"moov" not in atoms or b"mdat" not in atoms or atoms.index(b"moov") > atoms.index(b"mdat"):
+        raise EncoderError("MP4 faststartを確認できません")
+
+
+def _probe_fragments(config, directory, media, deadline, external_cancel):
+    """Keep successful media until the cross-device join is verified."""
+    paths = []
+    with _probe_guard(deadline, external_cancel) as (cancel, register, unregister):
+        # Preserve the original selector's option validation and real encoder
+        # initialization test, scoped to exactly one codec/device/profile.
+        config = select_encoders(config, directory, [config.gpu], deadline=deadline, cancel=cancel)[0]
+        frame = np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)
+        for chunk, count in enumerate((2, 3)):
+            target = media / f"gpu{config.gpu}-chunk{chunk}.mp4"
+            writer = FrameEncoder(config, target, directory / f"chunk{chunk}.log")
+            register(writer)
+            try:
+                for number in range(count):
+                    if cancel.is_set():
+                        raise EncoderCancelledError("互換性検査を中断しました")
+                    frame[100:356, 100:356, :] = (25 + 50 * number, 50 + 30 * chunk, 160)
+                    writer.write(frame)
+                writer.finish()
+            finally:
+                writer.abort()
+                unregister()
+            metadata, frames = _fragment_info(config, target, cancel=cancel)
+            if frames != count or metadata.get("color_range") != "tv" or any(
+                    metadata.get(key) != "bt709" for key in ("color_space", "color_transfer", "color_primaries")):
+                raise EncoderError("4K試験チャンクのフレーム数/BT.709色設定が一致しません")
+            paths.append(target)
+    return config, paths, metadata
+
+
+def _probe_pixels(config, path, devices, cancel, deadline):
+    """Decode only the flat patch, checking frame order and actual RGB values."""
+    expected = np.array([
+        (25 + 50 * number, 50 + 30 * chunk, 160)
+        for _ in range(devices) for chunk, count in enumerate((2, 3))
+        for number in range(count)
+    ], dtype=np.int16)
+    command = [
+        config.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
+        "-threads", str(config.threads), "-i", str(path),
+        "-an", "-sn", "-dn", "-filter_threads", "1",
+        "-vf", "crop=8:8:200:200,scale=in_range=tv:out_range=pc:in_color_matrix=bt709,format=rgb24",
+        "-fps_mode", "passthrough", "-c:v", "rawvideo", "-threads", "1", "-f", "rawvideo", "pipe:1",
+    ]
+    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+        status = _run_cancellable(command, stdout=output, stderr=errors, cancel=cancel, deadline=deadline)
+        if status:
+            errors.seek(0)
+            raise EncoderError("結合後の実画素decode検査に失敗しました: " + errors.read().decode("utf-8", "replace")[-1000:])
+        output.seek(0)
+        pixels = output.read()
+    if len(pixels) != len(expected) * 8 * 8 * 3:
+        raise EncoderError("結合後の実画素フレーム数/画素量が一致しません")
+    actual = np.frombuffer(pixels, dtype=np.uint8).reshape((-1, 8, 8, 3)).astype(np.int16)
+    if np.any(np.abs(actual - expected[:, None, None, :]) > 20):
+        raise EncoderError("結合後の実画素の色/フレーム順が一致しません: "
+                           f"expected={expected.tolist()}, actual={actual.mean(axis=(1, 2)).round(1).tolist()}")
+
+
+def _probe_join(configs, paths, directory, deadline, external_cancel):
+    with _probe_guard(deadline, external_cancel) as (cancel, _, __):
+        target = directory / "joined.mp4"
+        concat_fragments(configs[0], paths, target, directory / "concat.log", cancel=cancel)
+        _, count = _fragment_info(configs[0], target, cancel=cancel)
+        if count != len(configs) * 5:
+            raise EncoderError("GPUを跨ぐ結合でフレーム数が変化しました")
+        _probe_timeline(configs[0], target, count, cancel, deadline)
+        _probe_pixels(configs[0], target, len(configs), cancel, deadline)
+
+
+def _verify_encoder_group(config, directory, gpu_indices, *, deadline, cancel, attempts):
+    directory.mkdir(parents=True, exist_ok=True)
+    produced = []
+    devices = gpu_indices if config.encoder.endswith("-nvenc") else [config.gpu]
+    with tempfile.TemporaryDirectory(prefix="media-", dir=directory) as temporary:
+        media = Path(temporary)
+        for number, device in enumerate(devices):
+            started = time.monotonic()
+            record = dict(profile=config.ffmpeg_profile, encoder=config.encoder,
+                          gpu=device if config.encoder.endswith("-nvenc") else None,
+                          stage="encode", status="not_attempted", elapsed_seconds=0.0)
+            attempts.append(record)
+            left = deadline - started
+            if left <= 0.15:
+                record["reason"] = "shared compatibility budget exhausted"
+                continue
+            join_reserve = min(1.5, max(0.15, left * 0.25))
+            device_deadline = started + (left - join_reserve) / (len(devices) - number)
+            device_dir = directory / f"gpu{device}"
+            device_dir.mkdir(exist_ok=True)
+            try:
+                item = _probe_fragments(replace(config, gpu=device), device_dir, media,
+                                        device_deadline, cancel)
+                produced.append((*item, record))
+                record["status"] = "produced"
+            except EncoderCancelledError:
+                raise
+            except (EncoderError, OSError, ValueError, TimeoutError) as exc:
+                cause, timeout = exc, time.monotonic() >= device_deadline
+                while cause is not None:
+                    timeout = timeout or isinstance(cause, (TimeoutError, subprocess.TimeoutExpired)) or bool(getattr(cause, "timed_out", False))
+                    cause = cause.__cause__
+                record.update(status="timeout" if timeout else "failed", reason=str(exc))
+            record["elapsed_seconds"] = time.monotonic() - started
+        if not produced:
+            return []
+
+        def verify(items, name):
+            join_dir = media / name
+            join_dir.mkdir()
+            try:
+                _probe_join([item[0] for item in items], [path for item in items for path in item[1]],
+                            join_dir, deadline, cancel)
+            finally:
+                if (join_dir / "concat.log").is_file():
+                    shutil.copy2(join_dir / "concat.log", directory / f"{name}-concat.log")
+
+        try:
+            verify(produced, "all-gpus")
+            accepted = produced
+        except EncoderCancelledError:
+            raise
+        except (EncoderError, OSError, ValueError, TimeoutError) as exc:
+            join_error = str(exc)
+            # Different GPU generations can emit different SPS/sequence
+            # headers. Retain at most one compatible class; verify it through
+            # a real two-chunk/cross-device join before accepting any subset.
+            classes = {}
+            for item in produced:
+                key = tuple(item[2].get(field) for field in _SIGNATURE_KEYS)
+                classes.setdefault(key, []).append(item)
+            proposed = sorted(classes.values(), key=lambda items: -len(items))
+            # A mixed join can fail even when advertised headers match. Keep
+            # a linear, bounded singleton fallback; never enumerate subsets.
+            proposed += [[item] for item in produced]
+            seen = {tuple(item[0].gpu for item in produced)}
+            candidates = []
+            for items in proposed:
+                devices_key = tuple(item[0].gpu for item in items)
+                if devices_key not in seen:
+                    seen.add(devices_key)
+                    candidates.append(items)
+            accepted = []
+            for index, items in enumerate(candidates):
+                if time.monotonic() >= deadline:
+                    break
+                try:
+                    verify(items, f"subset-{index}")
+                    accepted = items
+                    break
+                except EncoderCancelledError:
+                    raise
+                except (EncoderError, OSError, ValueError, TimeoutError):
+                    continue
+            for item in produced:
+                if item not in accepted:
+                    item[3].update(status="timeout" if time.monotonic() >= deadline else "excluded",
+                                   stage="cross_gpu_concat", reason=join_error)
+        for item in accepted:
+            item[3].update(status="supported", concat_verified=True,
+                           cross_gpu_concat_verified=config.encoder.endswith("-nvenc") and len(accepted) >= 2)
+        return [item[0] for item in accepted]
+
+
+def select_encoder_groups(
+    config: EncoderConfig, output_dir: Path, gpu_indices: list[int] | None = None, *,
+    allow_bundled: bool = True, deadline: float | None = None,
+    cancel: threading.Event | None = None,
+) -> EncoderSelection:
+    """Verify same-codec profile groups within one shared absolute budget."""
+    if config.encoder not in {"auto", "av1-nvenc", "hevc-nvenc", "svt-av1", "h264"}:
+        raise ValueError(f"encoderが不正です: {config.encoder}")
+    if cancel is not None and cancel.is_set():
+        raise EncoderCancelledError("互換性検査を中断しました")
+    started = time.monotonic()
+    deadline = started + 30 if deadline is None else deadline
+    if not math.isfinite(deadline):
+        raise ValueError("compatibility deadline must be finite")
+    indices = list(dict.fromkeys(gpu_indices or [config.gpu]))
+    if any(not isinstance(index, int) or index < 0 for index in indices):
+        raise ValueError("GPU番号は0以上の整数で指定してください")
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    report = dict(schema_version=1, budget_seconds=max(0.0, deadline - started),
+                  profiles=[], attempts=[], groups=[], selected_codec=None,
+                  selection_reason=None, elapsed_seconds=0.0, incomplete=False)
+
+    def finish(groups, reason):
+        report.update(elapsed_seconds=time.monotonic() - started, selection_reason=reason,
+                      selected_codec=groups[0][0].encoder if groups else None,
+                      groups=[dict(profile=group[0].ffmpeg_profile, encoder=group[0].encoder,
+                                   ffmpeg=group[0].ffmpeg, gpu_indices=[c.gpu for c in group]
+                                   if group[0].encoder.endswith("-nvenc") else [],
+                                   concat_verified=True, cross_gpu_concat_verified=group[0].encoder.endswith("-nvenc") and len(group) >= 2)
+                              for group in groups])
+        report["incomplete"] = any(record["status"] in {"timeout", "not_attempted"} for record in report["attempts"])
+        (output_dir / "capability-selection.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        if not groups:
+            raise EncoderSelectionError("互換性を確認できるエンコーダーがありません。capability-selection.jsonを確認してください", report)
+        return EncoderSelection(groups, report)
+
+    profiles = ffmpeg_profiles(config.ffmpeg, allow_bundled=allow_bundled)
+    available = []
+    for profile in profiles:
+        metadata = dict(id=profile.id, ffmpeg=profile.ffmpeg, ffprobe=profile.ffprobe,
+                        encoders=list(profile.encoders), bundled=profile.bundled, status="unavailable")
+        metadata.update({"modern": dict(nvenc_api="12.1", minimum_linux_driver="530.41.03"),
+                         "nvenc11": dict(nvenc_api="11.0", minimum_linux_driver="455.28")}.get(profile.id, {}))
+        report["profiles"].append(metadata)
+        try:
+            executable = resolve_ffmpeg(profile.ffmpeg)
+            ffprobe = resolve_ffprobe(executable, allow_path_fallback=not profile.bundled)
+            metadata.update(ffmpeg=executable, ffprobe=ffprobe, status="resolved")
+            available.append((profile, replace(config, ffmpeg=executable, ffmpeg_profile=profile.id)))
+        except EncoderError as exc:
+            metadata["reason"] = str(exc)
+
+    codecs = ["av1-nvenc", "hevc-nvenc", "svt-av1"] if config.encoder == "auto" else [config.encoder]
+    gpu_work = sum(codec.endswith("-nvenc") and codec in profile.encoders
+                   for codec in codecs for profile, _ in available)
+    reserve_cpu = min(10.0, max(0.0, (deadline - started) * 0.3)) if config.encoder == "auto" else 0.0
+    gpu_deadline = deadline - reserve_cpu
+    for codec in codecs:
+        groups = []
+        applicable = [(profile, base) for profile, base in available if codec in profile.encoders]
+        for number, (profile, base) in enumerate(applicable):
+            if cancel is not None and cancel.is_set():
+                raise EncoderCancelledError("互換性検査を中断しました")
+            now = time.monotonic()
+            if codec.endswith("-nvenc"):
+                limit = now + max(0.0, gpu_deadline - now) / max(1, gpu_work)
+                gpu_work -= 1
+            else:
+                limit = now + max(0.0, deadline - now) / max(1, len(applicable) - number)
+            if limit - now <= 0.15:
+                report["attempts"].append(dict(profile=profile.id, encoder=codec, gpu=None,
+                                               stage="group", status="not_attempted",
+                                               reason="shared compatibility budget exhausted"))
+                continue
+            directory = output_dir / f"{profile.id}-{codec}"
+            group = _verify_encoder_group(replace(base, encoder=codec), directory, indices,
+                                          deadline=limit, cancel=cancel, attempts=report["attempts"])
+            if group:
+                groups.append(group)
+        if groups:
+            reason = "highest-priority verified codec; profile performance is measured separately"
+            if config.encoder == "auto" and codec == "svt-av1":
+                reason = "GPU profile groups failed or remained unverified; the CPU fallback passed the complete probe"
+            return finish(groups, reason)
+    return finish([], "all applicable profiles failed or remained unverified within the shared budget")
+
+
 _SIGNATURE_KEYS = (
     "codec_name", "profile", "width", "height", "pix_fmt", "time_base", "r_frame_rate",
     "color_range", "color_space", "color_transfer", "color_primaries", "extradata_hash",
@@ -354,7 +731,7 @@ _SIGNATURE_KEYS = (
 def _fragment_info(
     config: EncoderConfig, source: Path, cancel: threading.Event | None = None,
 ) -> tuple[dict, int]:
-    ffprobe = resolve_ffprobe(config.ffmpeg)
+    ffprobe = resolve_ffprobe(config.ffmpeg, allow_path_fallback=config.ffmpeg_profile == "external")
     command = [
         ffprobe, "-v", "error", "-select_streams", "v:0", "-show_data_hash", "sha256",
         "-show_entries", "stream=" + ",".join(_SIGNATURE_KEYS + ("nb_frames", "duration_ts", "avg_frame_rate", "has_b_frames")),
@@ -510,7 +887,7 @@ def benchmark_encoders(
     if any(config.encoder == "auto" for config in configs):
         raise ValueError("試験には実動確認済みのエンコーダー設定を渡してください")
     resolved = [_resolved(config, config.encoder) for config in configs]
-    fields = ("encoder", "fps", "quality", "preset", "maxrate", "bufsize", "bitrate")
+    fields = ("encoder", "fps", "quality", "preset", "maxrate", "bufsize", "bitrate", "ffmpeg", "ffmpeg_profile")
     if any(any(getattr(config, key) != getattr(resolved[0], key) for key in fields) for config in resolved):
         raise ValueError("同じ試験の全エンコーダーはコーデックと画質条件を統一してください")
     gpu_mode = resolved[0].encoder.endswith("-nvenc")

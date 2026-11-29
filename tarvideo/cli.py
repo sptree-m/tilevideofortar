@@ -18,8 +18,8 @@ import time
 
 from .archive import discover_archives, normalize_image_dir
 from . import __version__
-from .bundled import default_ffmpeg
-from .encoder import EncoderConfig, select_encoders
+from .bundled import ExplicitFFmpegAction, default_ffmpeg
+from .encoder import EncoderConfig, select_encoder_groups
 from .pipeline import run_pipeline
 from .render import CLIPS_PER_PAGE, Renderer
 from .resources import inspect_resources, make_strategy
@@ -39,6 +39,7 @@ def parser() -> argparse.ArgumentParser:
         description="tar内画像を間引き、4K・8×6タイルの早送り一覧MP4にします。",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
+    p.set_defaults(ffmpeg_explicit=False)
     p.add_argument("--version", action="version", version=f"tilevideofortar {__version__}")
     p.add_argument("--check-env", action="store_true", help="入力・出力先を要求せず実行環境と短い4K変換を検査（--check-env --helpで詳細）")
     p.add_argument("--input", type=Path, required=True, help="非圧縮.tarの探索ルート")
@@ -63,6 +64,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--cache-gib", type=float, help="全ページの縮小RGBキャッシュ予算GiB（省略: 自動）")
     p.add_argument("--autotune", choices=["auto", "force", "off"], default="auto", help="実データによる起動時資源探索（autoは短い入力で試験を縮小）")
     p.add_argument("--tune-seconds", type=float, default=20, help="起動時探索の時間予算秒（実行可能性probeは別途、総時間には両方含む）")
+    p.add_argument("--probe-seconds", type=float, default=30, help="全FFmpeg構成・GPUの互換性検査の共有時間上限秒")
     p.add_argument("--gpu-sessions", type=_auto_int, default=None, help="GPU1枚あたりの同時エンコード数（autoまたは1〜2）")
     p.add_argument("--chunk-seconds", type=_auto_float, default=None, help="動画チャンクの長さ秒（autoまたは正数）")
     p.add_argument("--read-mode", choices=["auto", "seek", "sequential"], default="auto", help="HDDのヘッダー走査方式（autoは小範囲を実測）")
@@ -73,7 +75,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--max-member-mib", type=float, default=256, help="画像1ファイルの最大MiB")
     p.add_argument("--max-pixels", type=int, default=100_000_000, help="原画像の最大画素数")
     p.add_argument("--limit", type=int, help="試行用のtar数上限")
-    p.add_argument("--ffmpeg", default=default_ffmpeg(), help="FFmpeg実行ファイル（配布版では同梱バイナリを優先）")
+    p.add_argument("--ffmpeg", default=default_ffmpeg(), action=ExplicitFFmpegAction,
+                   help="FFmpeg実行ファイル（明示時は指定した工具へ固定。配布版の既定はNVENC API世代を自動選択）")
     p.add_argument("--dry-run", action="store_true", help="探索と設定表示のみ。画像やエンコーダーは検査しない")
     return p
 
@@ -90,6 +93,8 @@ def _rate(value: str) -> float:
 
 
 def validate(args: argparse.Namespace) -> None:
+    if not math.isfinite(args.probe_seconds) or args.probe_seconds <= 0:
+        raise ValueError("probe-secondsは有限の正数が必要です")
     if not args.input.is_dir():
         raise ValueError(f"入力ディレクトリがありません: {args.input}")
     args.input = args.input.resolve()
@@ -239,13 +244,19 @@ def run(args: argparse.Namespace, paths: list[Path], started_at=None) -> int:
         info = inspect_resources()
         preliminary = _plan(args, info)
         capability_started = time.monotonic()
-        configs = select_encoders(EncoderConfig(
+        selection = select_encoder_groups(EncoderConfig(
             encoder=args.encoder, fps=args.output_fps, quality=args.quality, preset=args.preset,
             maxrate=args.maxrate, bufsize=args.bufsize, bitrate=args.bitrate,
-            threads=preliminary.encoder_threads, ffmpeg=args.ffmpeg), output, info.gpu_indices)
+            threads=preliminary.encoder_threads, ffmpeg=args.ffmpeg), output, info.gpu_indices,
+            allow_bundled=not getattr(args, 'ffmpeg_explicit', False),
+            deadline=capability_started + getattr(args, 'probe_seconds', 30))
         capability_seconds = time.monotonic() - capability_started
+        groups = selection.groups
+        configs = groups[0]
         strategy = _plan(args, info, configs)
-        configs = [replace(config, threads=strategy.encoder_threads) for config in configs]
+        groups = [[replace(config, threads=_plan(args, info, group).encoder_threads)
+                   for config in group] for group in groups]
+        configs = groups[0]
         # Only conversion (never --dry-run) validates actual scratch creation.
         try:
             strategy.temp_dir.mkdir(parents=True, exist_ok=True)
@@ -256,7 +267,7 @@ def run(args: argparse.Namespace, paths: list[Path], started_at=None) -> int:
                 raise
             strategy.temp_dir = Path(tempfile.gettempdir())
             strategy.notes.append('計画したRAM一時領域へ実際には書き込めないため、通常の一時領域へ戻しました。HDD上ではキャッシュI/Oに注意してください。')
-        tuned = tune_startup(paths, args, configs, strategy, info, logger)
+        tuned = tune_startup(paths, args, configs, strategy, info, logger, encoder_groups=groups)
         strategy, configs = tuned.strategy, tuned.configs
         strategy.chunk_frames = tuned.chunk_frames
         strategy.read_mode = tuned.read_mode
@@ -265,6 +276,7 @@ def run(args: argparse.Namespace, paths: list[Path], started_at=None) -> int:
         strategy.mux_budget_bytes = int(args.mux_buffer_gib * 1024**3)
         strategy.max_mux_pending = 2
         tuned.report['capability_probe_seconds'] = capability_seconds
+        tuned.report['capability_selection'] = selection.report
         startup_elapsed = time.monotonic() - started
         tuned.report['command_startup_seconds'] = startup_elapsed
         for trial in tuned.report.get('trials', []):
@@ -275,6 +287,7 @@ def run(args: argparse.Namespace, paths: list[Path], started_at=None) -> int:
         tuned.report['predicted_command_total_seconds'] = min(successful_predictions) if successful_predictions else None
         payload = strategy.to_dict()
         payload.update(status='verified', selected_encoders=[asdict(c) for c in configs],
+                       capability_selection=selection.report,
                        input_readers=1, read_order='forward-physical-offset', read_mode=tuned.read_mode,
                        payload_read_mode='seek',
                        chunk_frames=tuned.chunk_frames, max_decode_workers=tuned.max_decode_workers,
@@ -292,6 +305,7 @@ def run(args: argparse.Namespace, paths: list[Path], started_at=None) -> int:
                     info.cpus, strategy.decode_workers, len(configs), strategy.encoder_threads,
                     strategy.pending_bytes / 1024**2, strategy.cache_budget_bytes / 1024**3, strategy.temp_dir)
         logger.info('実測戦略: chunk=%dフレーム read=%s startup=%s', tuned.chunk_frames, tuned.read_mode, tuned.report.get('status'))
+        logger.info('採用工具: profile=%s FFmpeg=%s', configs[0].ffmpeg_profile, configs[0].ffmpeg)
         for note in strategy.notes:
             logger.info('戦略: %s', note)
         logger.info('tar数=%d、4K 8×6（カウンタ1枠+画像47枠）、%dfps、速度倍率=%.3g倍、分割上限=%dフレーム',
@@ -325,6 +339,8 @@ def run(args: argparse.Namespace, paths: list[Path], started_at=None) -> int:
         exit_code = 130
     except Exception as exc:
         manifest['status'] = 'failed'
+        if getattr(exc, 'report', None) is not None:
+            manifest['capability_selection'] = exc.report
         manifest['errors'].append(f'{type(exc).__name__}: {exc}')
         logger.exception('実行に失敗しました')
         exit_code = 1

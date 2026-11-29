@@ -21,7 +21,7 @@ import numpy as np
 
 from . import archive, encoder
 from .render import CLIPS_PER_PAGE, Renderer, compose_frame
-from .resources import DECODE_WORKER_BYTES, GIB, MIB, Strategy
+from .resources import DECODE_WORKER_BYTES, GIB, MIB, Strategy, make_strategy
 
 
 @dataclass
@@ -375,7 +375,7 @@ def _chunk_choice(encode_result, total_frames, pages, fps, slots, manual_seconds
     return min(scores, key=lambda item: item["predicted_encode_seconds"])["chunk_frames"], scores
 
 
-def tune_startup(paths, args, configs, strategy, resource_info, logger):
+def tune_startup(paths, args, configs, strategy, resource_info, logger, *, encoder_groups=None):
     """Test bounded candidates and return the best measured safe configuration."""
     start = time.monotonic()
     mode = getattr(args, "autotune", "auto")
@@ -384,6 +384,21 @@ def tune_startup(paths, args, configs, strategy, resource_info, logger):
     read_mode = "seek" if manual_read == "auto" else manual_read
     manual_chunk = getattr(args, "chunk_seconds", None)
     manual_sessions = getattr(args, "gpu_sessions", None)
+    groups = [list(group) for group in encoder_groups] if encoder_groups is not None else [list(configs)]
+    if not groups or len(groups) > 2 or any(not group for group in groups):
+        raise ValueError("one or two non-empty capability-tested encoder groups are required")
+    contract = lambda c: (c.encoder, c.fps, c.quality, c.preset, c.maxrate, c.bufsize, c.bitrate)
+    profile = lambda c: (getattr(c, "ffmpeg_profile", "external"), c.ffmpeg)
+    expected = contract(configs[0])
+    for group in groups:
+        if any(contract(c) != expected or profile(c) != profile(group[0]) for c in group):
+            raise ValueError("encoder groups must preserve one codec and quality contract per FFmpeg profile")
+        if group[0].encoder.endswith("nvenc") and len({c.gpu for c in group}) != len(group):
+            raise ValueError("encoder groups must contain each GPU only once before session expansion")
+        if not group[0].encoder.endswith("nvenc") and len(group) != 1:
+            raise ValueError("a CPU encoder group must have exactly one configuration")
+    if profile(groups[0][0]) != profile(configs[0]) or [c.gpu for c in groups[0]] != [c.gpu for c in configs]:
+        raise ValueError("the first encoder group must match the safe initial encoder configuration")
     gpu = configs[0].encoder.endswith("nvenc")
     if manual_sessions and gpu:
         strategy = _candidate_strategy(strategy, resource_info, strategy.decode_workers,
@@ -400,14 +415,20 @@ def tune_startup(paths, args, configs, strategy, resource_info, logger):
     report = dict(mode=mode, status="disabled" if mode == "off" else "pending",
                   budget_seconds=requested_budget, elapsed_seconds=0, trials=[], sample={},
                   input_cache_state="uncontrolled", read_trials=[], selected={}, reason="")
+    report["encoder_groups"] = [dict(index=index, ffmpeg_profile=profile(group[0])[0],
+                                      ffmpeg=group[0].ffmpeg, encoder=group[0].encoder,
+                                      gpu_indices=[c.gpu for c in group] if gpu else [],
+                                      status="not_measured") for index, group in enumerate(groups)]
 
-    def result(selected_strategy=strategy, selected_configs=fallback_configs, chunk=default_chunk, reason=""):
+    def result(selected_strategy=strategy, selected_configs=fallback_configs, chunk=default_chunk, reason="", selected_group=0):
         report["elapsed_seconds"] = time.monotonic() - start
         report["reason"] = reason
         report["selected"] = dict(decode_workers=selected_strategy.decode_workers,
                                   encoder_threads=selected_strategy.encoder_threads,
-                                  sessions_per_gpu=max(1, len(selected_configs) // max(1, len(configs))),
-                                  chunk_frames=chunk, read_mode=read_mode)
+                                  sessions_per_gpu=max(1, len(selected_configs) // len(groups[selected_group])),
+                                  chunk_frames=chunk, read_mode=read_mode, encoder_group=selected_group,
+                                  ffmpeg_profile=profile(selected_configs[0])[0], ffmpeg=selected_configs[0].ffmpeg,
+                                  gpu_indices=sorted({c.gpu for c in selected_configs}) if gpu else [])
         return TuningResult(selected_strategy, selected_configs, chunk, read_mode, max_workers, report)
 
     if mode == "off":
@@ -475,20 +496,53 @@ def tune_startup(paths, args, configs, strategy, resource_info, logger):
                                      pages=pages, estimated_target_images_per_archive=estimate)
     cpu = not configs[0].encoder.endswith("nvenc")
     base_sessions = 1 if cpu else (manual_sessions or 1)
-    worker_options = [strategy.decode_workers] if manual_workers else list(dict.fromkeys(
-        [strategy.decode_workers, max(1, strategy.decode_workers // 2), 1, 2, 4,
-         max(1, max_workers // 2), max_workers]))
-    candidate_specs = []
-    for workers in worker_options:
-        if workers > max_workers:
-            continue
-        threads = strategy.encoder_threads if getattr(args, "encoder_threads", None) is not None else (
-            max(1, resource_info.cpus - workers) if cpu else strategy.encoder_threads)
-        candidate_specs.append((workers, threads, base_sessions))
-    if not cpu and manual_sessions is None:
-        candidate_specs.insert(1, (strategy.decode_workers, strategy.encoder_threads, 2))
-        candidate_specs.append((max(1, strategy.decode_workers // 2), strategy.encoder_threads, 2))
-    candidate_specs = list(dict.fromkeys(candidate_specs))
+    plans, specs = {}, {}
+    for index, group in enumerate(groups):
+        group_report = report["encoder_groups"][index]
+        try:
+            if len(group) == len(configs):
+                base = strategy
+            else:
+                base = make_strategy(
+                    resource_info, gpu_count=0 if cpu else len(group), cpu_encoder=cpu,
+                    workers=getattr(args, "workers", None),
+                    encoder_threads=getattr(args, "encoder_threads", None),
+                    temp_dir=strategy.temp_dir, memory_gib=getattr(args, "memory_gib", None),
+                    buffer_mib=getattr(args, "buffer_mib", None), cache_gib=getattr(args, "cache_gib", None))
+            group_max = (base.decode_workers if manual_workers else
+                         _memory_worker_limit(base, resource_info, len(group) * base_sessions))
+            workers_to_try = [base.decode_workers] if manual_workers else list(dict.fromkeys(
+                [base.decode_workers, max(1, base.decode_workers // 2), 1, 2, 4,
+                 max(1, group_max // 2), group_max]))
+            options = []
+            for workers in workers_to_try:
+                if workers > group_max:
+                    continue
+                threads = base.encoder_threads if getattr(args, "encoder_threads", None) is not None else (
+                    max(1, resource_info.cpus - workers) if cpu else base.encoder_threads)
+                options.append((workers, threads, base_sessions))
+            if not cpu and manual_sessions is None:
+                options.insert(1, (base.decode_workers, base.encoder_threads, 2))
+                options.append((max(1, base.decode_workers // 2), base.encoder_threads, 2))
+            if not options:
+                raise ValueError("no resource-safe baseline is available for this group")
+            # Check the baseline before reserving a shared trial opportunity.
+            baseline_plan = _candidate_strategy(base, resource_info, *options[0][:2],
+                                                len(group) * base_sessions if not cpu else 1)
+            plans[index], specs[index] = base, list(dict.fromkeys(options))
+            group_report["memory_plan"] = dict(decode_workers=base.decode_workers,
+                                               encoder_threads=base.encoder_threads,
+                                               encoder_workers=len(group) * base_sessions,
+                                               memory_budget_bytes=base.resources.get("memory_budget_bytes"),
+                                               encoder_reserve_bytes=baseline_plan.resources["encoder_reserve_bytes"],
+                                               pending_bytes=base.pending_bytes,
+                                               cache_budget_bytes=base.cache_budget_bytes,
+                                               temp_dir=str(base.temp_dir))
+        except Exception as exc:
+            group_report.update(status="resource_plan_failed", reason=f"{type(exc).__name__}: {exc}")
+    candidate_specs = [(index, *options[0], "baseline") for index, options in specs.items()]
+    planned_trials = len(candidate_specs)
+    refinements_added = False
     best = None
     last_trial_cost = None
     archives_sampled = max(1, sample.report.get("archives_examined", 1))
@@ -503,7 +557,16 @@ def tune_startup(paths, args, configs, strategy, resource_info, logger):
     # The encoder helper removes trial media. Keep the small diagnostic logs,
     # rather than returning paths into an already-deleted temporary directory.
     with nullcontext(log_root) as temporary:
-        for number, (workers, threads, sessions) in enumerate(candidate_specs):
+        while True:
+            if not candidate_specs:
+                if refinements_added or best is None:
+                    break
+                winning_group = best[4]
+                candidate_specs = [(winning_group, *option, "refinement") for option in specs[winning_group][1:]]
+                planned_trials += len(candidate_specs)
+                refinements_added = True
+                if not candidate_specs:
+                    break
             if deadline - time.monotonic() < 0.15:
                 break
             if mode == "auto" and best is not None and last_trial_cost is not None:
@@ -514,13 +577,27 @@ def tune_startup(paths, args, configs, strategy, resource_info, logger):
                                   estimated_remaining_gain_seconds=possible_gain,
                                   estimated_io_floor_seconds=estimated_io_floor)
                     break
-            slots = 1 if cpu else len(configs) * sessions
+            group_index, workers, threads, sessions, phase = candidate_specs.pop(0)
+            group = groups[group_index]
+            base = plans[group_index]
+            number = len(report["trials"])
+            slots = 1 if cpu else len(group) * sessions
+            # Baselines share the remaining budget rather than allowing the
+            # first profile to consume every later profile's opportunity.
+            remaining_baselines = 1 + sum(item[-1] == "baseline" for item in candidate_specs)
+            trial_deadline = (min(deadline, time.monotonic() + (deadline - time.monotonic()) / remaining_baselines)
+                              if phase == "baseline" and len(groups) > 1 else deadline)
             trial = dict(workers=workers, encoder_threads=threads, sessions_per_gpu=sessions,
-                         success=False, error=None)
+                         success=False, error=None, phase=phase, encoder_group=group_index,
+                         ffmpeg_profile=profile(group[0])[0], ffmpeg=group[0].ffmpeg,
+                         gpu_indices=[c.gpu for c in group] if not cpu else [],
+                         budget_remaining_seconds=max(0, trial_deadline - time.monotonic()))
             report["trials"].append(trial)
+            if phase == "baseline":
+                report["encoder_groups"][group_index]["baseline_trial"] = number
             try:
-                candidate = _candidate_strategy(strategy, resource_info, workers, threads, slots)
-                candidate_configs = [replace(c, threads=threads) for c in configs]
+                candidate = _candidate_strategy(base, resource_info, workers, threads, slots)
+                candidate_configs = [replace(c, threads=threads) for c in group]
                 trial_dir = Path(temporary) / str(number)
                 trial_dir.mkdir()
                 trial["log_directory"] = str(trial_dir.relative_to(args.output))
@@ -531,11 +608,11 @@ def tune_startup(paths, args, configs, strategy, resource_info, logger):
                 joint_started = time.monotonic()
                 def decode_trial():
                     ready.wait()
-                    return _decode_benchmark(payloads, workers, args.max_pixels, deadline, stop)
+                    return _decode_benchmark(payloads, workers, args.max_pixels, trial_deadline, stop)
                 def encode_trial():
                     ready.wait()
                     try:
-                        return encoder.benchmark_encoders(candidate_configs, frames, sessions, deadline, trial_dir,
+                        return encoder.benchmark_encoders(candidate_configs, frames, sessions, trial_deadline, trial_dir,
                                                           external_cancel=stop)
                     finally:
                         stop.set()
@@ -580,22 +657,28 @@ def tune_startup(paths, args, configs, strategy, resource_info, logger):
                 trial.update(success=True, chunk_frames=chunk, predicted_conversion_seconds=predicted,
                              predicted_total_seconds=predicted + time.monotonic() - start)
                 if best is None or predicted < best[0]:
-                    expanded = [replace(c, threads=threads) for c in configs for _ in range(sessions)] if not cpu else candidate_configs
-                    best = (predicted, candidate, expanded, chunk)
-                logger.info("事前試験 workers=%d threads=%d sessions/GPU=%d decode=%.1f画像/s encode=%.1ffps 推定変換=%.2f秒",
-                            workers, threads, sessions, decoded["images_per_second"], encoded["frames_per_second"], predicted)
+                    expanded = [replace(c, threads=threads) for c in group for _ in range(sessions)] if not cpu else candidate_configs
+                    best = (predicted, candidate, expanded, chunk, group_index)
+                logger.info("事前試験 profile=%s workers=%d threads=%d sessions/GPU=%d decode=%.1f画像/s encode=%.1ffps 推定変換=%.2f秒",
+                            profile(group[0])[0], workers, threads, sessions,
+                            decoded["images_per_second"], encoded["frames_per_second"], predicted)
             except KeyboardInterrupt:
                 raise
             except Exception as exc:
                 trial["error"] = f"{type(exc).__name__}: {exc}"
+            finally:
+                if phase == "baseline":
+                    report["encoder_groups"][group_index].update(
+                        status="measured" if trial["success"] else "benchmark_failed",
+                        reason=trial.get("error"))
     if best is None:
         report["status"] = "fallback"
         return result(reason="no complete successful joint trial; using the capability-tested safe configuration")
-    report["status"] = "complete" if len(report["trials"]) == len(candidate_specs) else "partial"
-    max_workers = strategy.decode_workers if manual_workers else _memory_worker_limit(best[1], resource_info, len(best[2]))
+    report["status"] = "complete" if len(report["trials"]) == planned_trials and refinements_added else "partial"
+    max_workers = best[1].decode_workers if manual_workers else _memory_worker_limit(best[1], resource_info, len(best[2]))
     report["chunk_selection"] = "measured startup/frame rates with scheduling model; chunk lengths are not all independently encoded"
     elapsed = time.monotonic() - start
     for trial in report["trials"]:
         if trial.get("success"):
             trial["predicted_total_seconds"] = trial["predicted_conversion_seconds"] + elapsed
-    return result(best[1], best[2], best[3], "lowest predicted total completion time among successful safe trials")
+    return result(best[1], best[2], best[3], "lowest predicted total completion time among successful safe trials", best[4])

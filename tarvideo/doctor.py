@@ -7,6 +7,7 @@ from dataclasses import asdict
 from io import BytesIO
 import json
 import logging
+import math
 from pathlib import Path
 import platform
 import subprocess
@@ -20,7 +21,7 @@ from PIL import Image, __version__ as pillow_version, features
 
 from . import __version__, encoder
 from .archive import _decode_image
-from .bundled import default_ffmpeg
+from .bundled import ExplicitFFmpegAction, default_ffmpeg
 from .process_env import external_command_env
 from .render import IMAGE_HEIGHT, IMAGE_WIDTH, Renderer, compose_frame
 from .resources import inspect_resources
@@ -33,8 +34,11 @@ VIDEO_TIMEOUT = 30.0
 
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description="入力tarを使わず画像処理と4K動画の実行環境を検査します。")
+    result.set_defaults(ffmpeg_explicit=False)
     result.add_argument("--check-env", action="store_true", help="実行環境を検査（入力・出力先は不要）")
-    result.add_argument("--ffmpeg", default=default_ffmpeg(), help="検査するFFmpeg実行ファイル（配布版では同梱バイナリを優先）")
+    result.add_argument("--ffmpeg", default=default_ffmpeg(), action=ExplicitFFmpegAction,
+                        help="検査するFFmpeg（明示時は工具固定。配布版の既定はAPI世代を自動選択）")
+    result.add_argument("--probe-seconds", type=float, default=30, help="工具・GPU互換性検査の共有時間上限秒")
     result.add_argument("--encoder", choices=ENCODERS, default="auto", help="検査するコーデック（既定: auto）")
     result.add_argument("--json", action="store_true", help="検査結果をJSONで表示")
     return result
@@ -169,7 +173,7 @@ class _SelectionNotes(logging.Handler):
         self.notes.append(lines[0][:400] + (" | " + detail[-700:] if detail else ""))
 
 
-def check_environment(ffmpeg="ffmpeg", requested_encoder="auto") -> dict:
+def check_environment(ffmpeg="ffmpeg", requested_encoder="auto", *, allow_bundled=True, probe_seconds=30) -> dict:
     started = time.monotonic()
     checks = {"runtime": dict(status="ok", python=platform.python_version(),
                               platform=platform.platform(), machine=platform.machine(),
@@ -221,8 +225,13 @@ def check_environment(ffmpeg="ffmpeg", requested_encoder="auto") -> dict:
                 config = encoder.EncoderConfig(encoder=requested_encoder, ffmpeg=executable,
                                                 threads=min(4, max(1, info.cpus)))
                 try:
-                    selected = encoder.select_encoders(config, directory, info.gpu_indices,
-                                                       deadline=time.monotonic() + 45)
+                    if not math.isfinite(probe_seconds) or probe_seconds <= 0:
+                        raise ValueError("probe-secondsは有限の正数が必要です")
+                    selection = encoder.select_encoder_groups(config, directory, info.gpu_indices,
+                                                               allow_bundled=allow_bundled,
+                                                               deadline=time.monotonic() + probe_seconds)
+                    checks['ffmpeg_profiles'] = dict(status='ok', selection=selection.report)
+                    selected = selection.groups[0]
                     results = []
                     for index, selected_config in enumerate(selected):
                         output = directory / f"primary_{index}"
@@ -233,6 +242,8 @@ def check_environment(ffmpeg="ffmpeg", requested_encoder="auto") -> dict:
                 except Exception as exc:
                     selected = []
                     checks["video"] = dict(status="failed", reason=_error(exc))
+                    checks['ffmpeg_profiles'] = dict(status='failed', reason=_error(exc),
+                                                     selection=getattr(exc, 'report', None))
                 if selected and selected[0].encoder.endswith("nvenc") and requested_encoder == "auto":
                     try:
                         output = directory / "cpu_fallback"
@@ -263,7 +274,8 @@ def check_environment(ffmpeg="ffmpeg", requested_encoder="auto") -> dict:
 
 def main(argv=None) -> int:
     args = parser().parse_args(argv)
-    report = check_environment(args.ffmpeg, args.encoder)
+    report = check_environment(args.ffmpeg, args.encoder, allow_bundled=not args.ffmpeg_explicit,
+                               probe_seconds=args.probe_seconds)
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:

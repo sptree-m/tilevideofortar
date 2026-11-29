@@ -16,7 +16,7 @@ from unittest.mock import Mock, patch
 
 from tarvideo import cli
 from tarvideo.archive import FRAME_BYTES, PreparedClip
-from tarvideo.encoder import EncoderConfig, EncoderError
+from tarvideo.encoder import EncoderConfig, EncoderError, EncoderSelection
 
 
 class FailureCleanupTests(unittest.TestCase):
@@ -98,7 +98,7 @@ class FailureCleanupTests(unittest.TestCase):
         renderer = Mock(font_path="fixture-font", warnings=[])
         renderer.base_frame.return_value = object()
         config = EncoderConfig(encoder="h264", quality=26, preset="veryfast")
-        with patch("tarvideo.cli.select_encoders", return_value=[config]), \
+        with patch("tarvideo.cli.select_encoder_groups", return_value=EncoderSelection([[config]], {})), \
                 patch("tarvideo.pipeline.prepare_page", side_effect=self.prepare), \
                 patch("tarvideo.pipeline.Renderer", return_value=renderer), \
                 patch("tarvideo.pipeline.compose_frame", return_value=object()), \
@@ -159,7 +159,7 @@ class FailureCleanupTests(unittest.TestCase):
         args = self.args()
         original_handlers = list(logging.getLogger("tarvideo").handlers)
         with patch("tarvideo.cli.logging.FileHandler", side_effect=OSError("injected log creation failure")), \
-                patch("tarvideo.cli.select_encoders") as select:
+                patch("tarvideo.cli.select_encoder_groups") as select:
             with self.assertRaisesRegex(OSError, "injected log creation failure"):
                 cli.run(args, [self.archive])
         select.assert_not_called()

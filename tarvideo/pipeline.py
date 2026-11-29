@@ -13,7 +13,7 @@ import time
 import numpy as np
 
 from .archive import ResourceError, prepare_page
-from .encoder import FrameEncoder, concat_fragments
+from .encoder import EncoderError, FrameEncoder, concat_fragments
 from .render import CLIPS_PER_PAGE, Renderer, compose_frame
 
 
@@ -160,6 +160,13 @@ def run_pipeline(paths, args, configs, strategy, manifest, logger, checkpoint=la
     Assignment of timestamps is serial and deterministic. Encoding completion
     order is free, and a page cache is leased until its last chunk finishes.
     """
+    if not configs:
+        raise EncoderError('実行するエンコーダー設定がありません')
+    contract = ('encoder', 'fps', 'quality', 'preset', 'maxrate', 'bufsize', 'bitrate',
+                'ffmpeg', 'ffmpeg_profile')
+    if any(any(getattr(config, key) != getattr(configs[0], key) for key in contract)
+           for config in configs[1:]):
+        raise EncoderError('同じ変換の全チャンクはcodec・画質・FFmpegプロファイルを統一してください')
     cancel = threading.Event()
     mux_cancel = threading.Event()
     active = _ActiveEncoders(cancel)

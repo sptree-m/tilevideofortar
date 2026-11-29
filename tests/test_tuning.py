@@ -50,7 +50,7 @@ class TuningTests(unittest.TestCase):
         })
         self.logger = logging.getLogger("tuning-tests")
 
-    def call(self, decode=None, encode=None, sample=None, path_count=1000, read_report=None):
+    def call(self, decode=None, encode=None, sample=None, path_count=1000, read_report=None, groups=None):
         if decode is None:
             def decode(payloads, workers, pixels, deadline, stop):
                 rate = {1: 100, 2: 500, 4: 4000, 8: 8000}.get(workers, 800)
@@ -67,8 +67,162 @@ class TuningTests(unittest.TestCase):
                 patch("tarvideo.tuning._decode_benchmark", side_effect=decode), \
                 patch("tarvideo.tuning.encoder.benchmark_encoders", side_effect=encode):
             result = tune_startup([self.root / f"{n}.tar" for n in range(path_count)], self.args,
-                                  self.configs, self.strategy, self.info, self.logger)
+                                  self.configs, self.strategy, self.info, self.logger,
+                                  encoder_groups=groups)
         return result, sample_call
+
+    def gpu_groups(self, legacy_gpus=(0, 1)):
+        modern = [EncoderConfig(encoder="hevc-nvenc", quality=30, preset="p4", threads=2,
+                                ffmpeg="/modern/ffmpeg", ffmpeg_profile="modern", gpu=gpu) for gpu in (0, 1)]
+        legacy = [replace(modern[0], ffmpeg="/nvenc11/ffmpeg", ffmpeg_profile="nvenc11", gpu=gpu)
+                  for gpu in legacy_gpus]
+        self.configs = modern
+        self.strategy = replace(self.strategy, encoder_workers=2, max_cached_pages=3,
+                                cache_per_page_bytes=GIB // 3,
+                                resources={"cpu_encoder": False, "memory_budget_bytes": 8 * GIB})
+        return [modern, legacy]
+
+    @staticmethod
+    def fast_decode(payloads, workers, pixels, deadline, stop):
+        return dict(success=True, images=16, elapsed_seconds=0.000016,
+                    images_per_second=1_000_000, timed_out=False, error=None)
+
+    @staticmethod
+    def profile_rate(configs, frames, sessions, deadline, directory, *, external_cancel=None):
+        rate = 1000 if configs[0].ffmpeg_profile == "nvenc11" else 100
+        count = 24 * len(configs) * sessions
+        return dict(success=True, frames=count, elapsed_seconds=count / rate,
+                    frames_per_second=rate, startup_seconds=0.001)
+
+    def test_profile_baselines_share_samples_and_precede_winner_only_refinements(self):
+        groups = self.gpu_groups()
+        calls = []
+        def encode(configs, frames, sessions, deadline, directory, **kwargs):
+            calls.append((configs[0].ffmpeg_profile, id(frames), sessions))
+            return self.profile_rate(configs, frames, sessions, deadline, directory, **kwargs)
+        result, sample = self.call(decode=self.fast_decode, encode=encode, groups=groups)
+        sample.assert_called_once()
+        self.assertEqual([call[0] for call in calls[:2]], ["modern", "nvenc11"])
+        self.assertTrue(all(call[0] == "nvenc11" for call in calls[2:]))
+        self.assertEqual(len({call[1] for call in calls}), 1)
+        self.assertEqual(result.report["selected"]["ffmpeg_profile"], "nvenc11")
+        self.assertTrue(all(config.ffmpeg == "/nvenc11/ffmpeg" for config in result.configs))
+        self.assertEqual([trial["phase"] for trial in result.report["trials"][:2]], ["baseline", "baseline"])
+        self.assertTrue(all(trial["encoder_group"] == 1 for trial in result.report["trials"][2:]))
+        self.assertEqual([entry["status"] for entry in result.report["encoder_groups"]], ["measured", "measured"])
+        json.dumps(result.report)
+
+    def test_profile_with_different_gpu_count_replans_memory_and_preserves_verified_scratch(self):
+        groups = self.gpu_groups(legacy_gpus=(1,))
+        self.args.gpu_sessions = 1
+        self.args.memory_gib = 4
+        self.args.buffer_mib = 64
+        self.args.cache_gib = 1
+        result, _ = self.call(decode=self.fast_decode, encode=self.profile_rate, groups=groups)
+        self.assertEqual(result.report["selected"]["ffmpeg_profile"], "nvenc11")
+        self.assertEqual(result.strategy.encoder_workers, 1)
+        self.assertEqual(result.strategy.resources["encoder_reserve_bytes"], 128 * MIB)
+        self.assertEqual(result.strategy.resources["memory_budget_bytes"], 4 * GIB)
+        self.assertEqual(result.strategy.cache_budget_bytes, GIB)
+        self.assertEqual(result.strategy.max_cached_pages, 2)
+        self.assertEqual(result.strategy.cache_per_page_bytes, GIB // 2)
+        self.assertEqual(result.strategy.temp_dir, self.root)
+        self.assertEqual(result.report["selected"]["gpu_indices"], [1])
+
+    def test_fast_failed_profile_is_excluded_and_only_successful_profile_is_refined(self):
+        groups = self.gpu_groups()
+        def encode(configs, frames, sessions, deadline, directory, **kwargs):
+            if configs[0].ffmpeg_profile == "nvenc11":
+                return dict(success=False, frames=0, elapsed_seconds=0.00001,
+                            frames_per_second=10_000_000, error="profile trial timed out")
+            return self.profile_rate(configs, frames, sessions, deadline, directory, **kwargs)
+        result, _ = self.call(decode=self.fast_decode, encode=encode, groups=groups)
+        self.assertEqual(result.report["selected"]["ffmpeg_profile"], "modern")
+        self.assertEqual(result.report["encoder_groups"][1]["status"], "benchmark_failed")
+        self.assertTrue(all(trial["ffmpeg_profile"] == "modern" for trial in result.report["trials"][2:]))
+
+    def test_profile_baselines_have_shared_budget_with_opportunity_for_second_profile(self):
+        groups = self.gpu_groups()
+        deadlines = []
+        def encode(configs, frames, sessions, deadline, directory, **kwargs):
+            deadlines.append(deadline)
+            return self.profile_rate(configs, frames, sessions, deadline, directory, **kwargs)
+        started = time.monotonic()
+        result, _ = self.call(decode=self.fast_decode, encode=encode, groups=groups)
+        self.assertLess(deadlines[0], deadlines[1])
+        self.assertLessEqual(max(deadlines), started + self.args.tune_seconds + 0.05)
+        self.assertEqual(result.report["budget_seconds"], self.args.tune_seconds)
+
+    def test_exhausted_shared_budget_leaves_other_profile_unmeasured_and_uses_safe_fallback(self):
+        groups = self.gpu_groups()
+        clock = [1000.0]
+        def encode(configs, frames, sessions, deadline, directory, **kwargs):
+            clock[0] += self.args.tune_seconds
+            return dict(success=False, frames=0, elapsed_seconds=self.args.tune_seconds,
+                        frames_per_second=0, timed_out=True, error="shared deadline exhausted")
+        with patch("tarvideo.tuning.time.monotonic", side_effect=lambda: clock[0]):
+            result, _ = self.call(decode=self.fast_decode, encode=encode, groups=groups)
+        self.assertEqual(result.report["status"], "fallback")
+        self.assertEqual(len(result.report["trials"]), 1)
+        self.assertEqual(result.report["encoder_groups"][0]["status"], "benchmark_failed")
+        self.assertEqual(result.report["encoder_groups"][1]["status"], "not_measured")
+        self.assertEqual(result.report["selected"]["ffmpeg_profile"], "modern")
+        self.assertEqual(result.configs, groups[0])
+
+    def test_other_profile_resource_plan_failure_keeps_valid_profile_available(self):
+        groups = self.gpu_groups(legacy_gpus=(1,))
+        with patch("tarvideo.tuning.make_strategy", side_effect=ValueError("candidate cache budget cannot fit")):
+            result, _ = self.call(decode=self.fast_decode, encode=self.profile_rate, groups=groups)
+        self.assertEqual(result.report["selected"]["ffmpeg_profile"], "modern")
+        self.assertEqual(result.report["encoder_groups"][1]["status"], "resource_plan_failed")
+        self.assertIn("cannot fit", result.report["encoder_groups"][1]["reason"])
+        self.assertTrue(all(trial["ffmpeg_profile"] == "modern" for trial in result.report["trials"]))
+
+    def test_manual_resource_values_apply_to_all_profiles_and_selected_session_denominator(self):
+        groups = self.gpu_groups(legacy_gpus=(1,))
+        self.args.workers, self.args.encoder_threads = 3, 2
+        self.args.gpu_sessions = 2
+        self.args.read_mode, self.args.chunk_seconds = "seek", 1.5
+        self.strategy = replace(self.strategy, decode_workers=3)
+        result, _ = self.call(decode=self.fast_decode, encode=self.profile_rate, groups=groups)
+        self.assertEqual(result.report["selected"]["ffmpeg_profile"], "nvenc11")
+        self.assertEqual(result.report["selected"]["sessions_per_gpu"], 2)
+        self.assertEqual(result.max_decode_workers, 3)
+        self.assertEqual((result.read_mode, result.chunk_frames), ("seek", 45))
+        self.assertTrue(all((trial["workers"], trial["encoder_threads"], trial["sessions_per_gpu"]) == (3, 2, 2)
+                            for trial in result.report["trials"]))
+        self.assertEqual(len(result.configs), 2)
+        self.assertEqual([config.gpu for config in result.configs], [1, 1])
+
+    def test_off_preserves_priority_profile_without_comparing_alternatives(self):
+        groups = self.gpu_groups()
+        self.args.autotune = "off"
+        result, sampled = self.call(groups=groups)
+        sampled.assert_not_called()
+        self.assertEqual(result.report["selected"]["ffmpeg_profile"], "modern")
+        self.assertTrue(all(entry["status"] == "not_measured" for entry in result.report["encoder_groups"]))
+        self.assertEqual(result.report["trials"], [])
+
+    def test_short_auto_job_does_not_spend_unrecoverable_trial_on_second_profile(self):
+        groups = self.gpu_groups()
+        self.args.autotune = "auto"
+        self.sample.report.update(header_seconds=1, read_seconds=1)
+        def encode(configs, frames, sessions, deadline, directory, **kwargs):
+            time.sleep(0.005)
+            return dict(success=True, frames=24, elapsed_seconds=0.00001,
+                        frames_per_second=2_400_000, startup_seconds=0.000001)
+        result, _ = self.call(decode=self.fast_decode, encode=encode, groups=groups, path_count=1)
+        self.assertEqual(len(result.report["trials"]), 1)
+        self.assertEqual(result.report["encoder_groups"][1]["status"], "not_measured")
+        self.assertIn("repay", result.report["early_stop_reason"])
+        self.assertEqual(result.report["selected"]["ffmpeg_profile"], "modern")
+
+    def test_quality_change_and_mixed_profile_group_are_rejected(self):
+        groups = self.gpu_groups()
+        for alternative in ([replace(groups[1][0], quality=31)],
+                            [groups[1][0], replace(groups[1][1], ffmpeg="/different/ffmpeg")]):
+            with self.subTest(alternative=alternative), self.assertRaisesRegex(ValueError, "quality contract"):
+                self.call(groups=[groups[0], alternative])
 
     def test_joint_rates_choose_completion_time_winner_not_most_workers(self):
         result, sampled = self.call()

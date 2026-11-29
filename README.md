@@ -10,6 +10,8 @@
 
 Ubuntu 22.04 / 24.04のIntel・AMD x64向けに、Python・NumPy・Pillow・日本語フォント・FFmpeg／ffprobeを同梱する形式を用意しています。[Releases](https://github.com/sptree-m/tilevideofortar/releases) のパッケージを展開し、`./tilevideofortar --check-env --json` で確認してから実行します。PythonやFFmpegの別途セットアップは不要です。OS標準ランタイムと、GPU利用時のNVIDIAドライバーは必要です。
 
+1.1以降の配布版は、同じFFmpeg 7.1.5をNVENC API 12.1と11.0でビルドした2組を含みます。旧ドライバーでも動くGPU構成を実試験し、同じコーデック・画質条件の候補を起動時の共通予算で比較します。採用後は一組へ固定します。GPUが使えない場合はmodern版のCPU SVT-AV1へ戻ります。`--ffmpeg` を明示した場合はその工具を固定します。API 11.0側の最小条件455.28と、A6000自体のサポート追加460.27.04は別の条件で、旧ドライバー実機の動作・速度を保証するものではありません。
+
 展開と実行は [配布版の使い方](packaging/README_ja.md)、ビルド・互換性・同梱範囲は [RELEASE.md](docs/RELEASE.md) を参照してください。以下はソース版をセットアップする手順です。
 
 ## セットアップ

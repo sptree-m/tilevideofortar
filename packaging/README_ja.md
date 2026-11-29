@@ -1,4 +1,4 @@
-# tilevideofortar 1.0.0 配布版の使い方
+# tilevideofortar 1.1.0 配布版の使い方
 
 Ubuntu 22.04 / 24.04、Intel・AMDの64bit x86_64向けの配布物です。Python 3.12、NumPy、Pillow、日本語フォントに加え、FFmpegとffprobeも同梱しています。Python・pip・仮想環境・システムFFmpegのセットアップは不要です。
 
@@ -9,16 +9,16 @@ OS標準ランタイムのglibc 2.35以上、`libstdc++6`、`libgcc-s1` を利�
 アーカイブと同名のSHA256ファイルを同じ場所へ置き、自分が書き込める場所で実行します。
 
 ```sh
-sha256sum -c tilevideofortar-1.0.0-linux-x86_64.tar.gz.sha256
-tar xzf tilevideofortar-1.0.0-linux-x86_64.tar.gz
-cd tilevideofortar-1.0.0-linux-x86_64
+sha256sum -c tilevideofortar-1.1.0-linux-x86_64.tar.gz.sha256
+tar xzf tilevideofortar-1.1.0-linux-x86_64.tar.gz
+cd tilevideofortar-1.1.0-linux-x86_64
 ./tilevideofortar --version
 ```
 
-バージョン表示は `tilevideofortar 1.0.0` です。`tilevideofortar` 本体だけを移動せず、`_internal` と `bin` を含む展開フォルダ全体を保持してください。別の作業フォルダから使うときは、実際の展開先のフルパスを指定します。
+バージョン表示は `tilevideofortar 1.1.0` です。`tilevideofortar` 本体だけを移動せず、`_internal` と `bin`、`vendor` を含む展開フォルダ全体を保持してください。別の作業フォルダから使うときは、実際の展開先のフルパスを指定します。
 
 ```sh
-/path/to/tilevideofortar-1.0.0-linux-x86_64/tilevideofortar --version
+/path/to/tilevideofortar-1.1.0-linux-x86_64/tilevideofortar --version
 ```
 
 通常ユーザーで実行してください。アプリをsudoで起動したり、配置先をchmod 777にする必要はありません。配置フォルダは読み取り専用でも使えますが、出力先と一時領域には書込み権限が必要です。
@@ -33,7 +33,14 @@ cd tilevideofortar-1.0.0-linux-x86_64
 ./tilevideofortar --check-env --json
 ```
 
-FFmpegとffprobeはFFmpeg 7.1.5の同じLinux x86_64ビルドを同梱しています。本ソフトに必要な機能を原ソースからビルドした版です。通常は実行ファイルの隣の `bin/ffmpeg` と `bin/ffprobe` を自動で使うため、PATHの設定やシステムへのインストールは不要です。別の作業フォルダから起動してもこの選択は変わりません。同梱版のバージョンとビルド情報は `RELEASE.json` でも確認できます。
+FFmpeg 7.1.5を異なるNVENC API世代でビルドした2組のFFmpeg／ffprobeを同梱しています。通常は既定のautoのまま実行すると、短い実試験で使える組を調べ、同じコーデック・品質条件で選びます。PATHの設定やシステムFFmpegのインストールは不要です。別の作業フォルダから起動しても同梱版を探します。
+
+| 同梱の組 | 実行ファイル | 用途 |
+| --- | --- | --- |
+| modern（API 12.1） | `bin/ffmpeg` と `bin/ffprobe` | AV1／HEVC NVENC、CPUのSVT-AV1・H264 |
+| nvenc11（API 11.0） | `bin/nvenc11/ffmpeg` と `bin/nvenc11/ffprobe` | 旧ドライバー向けHEVC NVENC。CPU検査用のH264も含む |
+
+選択後は変換からコピー結合まで同じ工具とコーデックへ固定し、異なるAPI世代のチャンクを混ぜません。GPUを使えない場合のCPU SVT-AV1はmodernを使います。各組のバージョン・SHA256・対応ソース等は `RELEASE.json.ffmpeg_profiles` に記録しています。
 
 同梱FFmpegはローカルファイル・pipe、MP4・concat・rawvideo、AV1・HEVC・H264等の変換に必要な機能へ絞っています。ネットワーク機能など一般用途FFmpegの全機能を収録する版ではありません。通常の画像一覧動画の作成手順は変わりません。
 
@@ -49,9 +56,17 @@ CPUの基本動作とCPUのAV1対応は、次のように分けて確認でき�
 ./tilevideofortar --check-env --encoder svt-av1 --json
 ```
 
+nvenc11の工具そのものをCPUで確認する場合は、次を使えます。このH264検査は旧ドライバー上のNVENC動作を確認するものではありません。
+
+```sh
+./tilevideofortar --check-env --encoder h264 --ffmpeg "$PWD/bin/nvenc11/ffmpeg" --json
+```
+
 `--check-env` は入力tarや出力先を指定せず実行できます。JPEG縮小、日本語描画、FFmpeg/ffprobe、短い4Kエンコードと動画断片のコピー結合を検査します。試験用ファイルは一時領域に作り、検査後に削除します。入力tarは使用・変更しません。JSONの `success`、`checks.video`、各項目の `status` と `reason` を確認してください。検査失敗時は終了コード1になります。
 
-GPUを使うには、対応GPUと対象機のNVIDIAドライバーが必要です。同梱するnv-codec-headers 12.1.14.0のREADMEが示すLinux最小ドライバーは530.41.03です。GPU実機での確認は未実施のため、バージョン番号だけで判断せず `--check-env` の実エンコードを最終確認に使ってください。RTX A6000はAV1エンコード非対応ですが、HEVC NVENCを使えれば正常です。自動選択はAV1 NVENC → HEVC NVENC → CPU SVT-AV1の順に試します。GPU検査の成功とCPUのAV1 fallbackの成功は別なので、`checks.cpu_av1_fallback` も確認してください。GPU検査が成功しても、この項目がwarningの場合はCPUのSVT-AV1を使えるとは限りません。
+GPUを使うには、対応GPUと対象機のNVIDIAドライバーが必要です。modernのAPI上のLinux最小条件は530.41.03、nvenc11は455.28です。ただしRTX A6000自体のLinuxサポート追加は460.27.04で、API最小値だけではGPUの対応条件を満たしません。ドライバーやNVIDIAのランタイムライブラリは同梱せず、利用者の環境を書き換えません。旧ドライバー・GPU実機では未検証のため、`--check-env` の実エンコードを最終確認に使ってください。
+
+RTX A6000はAV1エンコード非対応ですが、HEVC NVENCを使えれば正常です。自動選択はAV1 NVENC → HEVC NVENC → modernのCPU SVT-AV1の順を保ち、NVENCの互換性をAPI世代ごとに試します。GPU検査の成功とCPUのAV1 fallbackの成功は別なので、`checks.cpu_av1_fallback` も確認してください。
 
 別のFFmpegを明示する場合は、`--ffmpeg` の指定を同梱版より優先します。
 
@@ -110,6 +125,6 @@ TMPDIR=/mnt/local-ssd/tarvideo-tmp ./tilevideofortar \
 
 ## 5. 同梱資料と検証範囲
 
-仕組みの説明は [6ページの図解PDF](docs/architecture/tilevideofortar-guide.pdf) を参照してください。FFmpeg・ffprobeを含む第三者ソフトウェアのバージョン、告知、ライセンスは `RELEASE.json`、`THIRD_PARTY_NOTICES`、`licenses/` に記録します。対応する原ソース5アーカイブ、ライセンス、ビルドスクリプト・コマンドは `vendor/ffmpeg/sources/` に同梱し、取得元commitとSHA256を `RELEASE.json` で確認できます。利用者が再ビルドする必要はありません。
+仕組みの説明は [6ページの図解PDF](docs/architecture/tilevideofortar-guide.pdf) を参照してください。FFmpeg・ffprobeを含む第三者ソフトウェアのバージョン、告知、ライセンスは `RELEASE.json`、`THIRD_PARTY_NOTICES.md`、`licenses/` に記録します。対応する原ソース・ライセンス・ビルド手順はmodernの `vendor/ffmpeg/sources/` とnvenc11の `vendor/ffmpeg-nvenc11/sources/` にそれぞれ同梱します。取得元commitとSHA256は `RELEASE.json.ffmpeg_profiles` から確認でき、利用者が再ビルドする必要はありません。
 
 この配布物をどのOS・環境で実際に確認したかは、同梱の [RELEASE.json](RELEASE.json) と `validation/` の記録を確認してください。Ubuntu 22.04 / 24.04を対象としていても、実行確認済みの範囲はその記録によります。実HDD・A6000×2での長時間処理速度や、すべての環境で最速になることを保証する資料ではありません。

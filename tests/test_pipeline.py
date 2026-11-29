@@ -20,6 +20,19 @@ from tarvideo.resources import Strategy
 
 
 class PipelineTests(unittest.TestCase):
+    def test_mixed_tools_or_profiles_are_rejected_before_creating_workers_or_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            args = SimpleNamespace(output=root)
+            base = EncoderConfig(encoder='hevc-nvenc', ffmpeg='/bundle/bin/ffmpeg',
+                                 ffmpeg_profile='modern')
+            for other in (replace(base, ffmpeg_profile='nvenc11'),
+                          replace(base, ffmpeg='/bundle/bin/nvenc11/ffmpeg'),
+                          replace(base, encoder='av1-nvenc')):
+                with self.subTest(other=other), self.assertRaisesRegex(EncoderError, '統一'):
+                    pipeline.run_pipeline([], args, [base, other], None, {}, logging.getLogger('test'))
+                self.assertEqual(list(root.iterdir()), [])
+
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory(prefix="tarvideo-pipeline-")
         self.addCleanup(self.temporary.cleanup)

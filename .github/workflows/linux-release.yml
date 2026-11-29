@@ -51,8 +51,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          python packaging/build_ffmpeg.py --jobs 4
-          python packaging/build_linux.py --ffmpeg-root build/vendor-ffmpeg-clean/vendor --vendor-manifest build/vendor-ffmpeg-clean/vendor/vendor-manifest.json --system-cxx
+          python packaging/build_ffmpeg.py --profile modern --work-dir build/vendor-ffmpeg-clean --jobs 4
+          python packaging/build_ffmpeg.py --profile nvenc11 --work-dir build/vendor-ffmpeg-nvenc11 --jobs 4
+          python packaging/build_linux.py --ffmpeg-root build/vendor-ffmpeg-clean/vendor --vendor-manifest build/vendor-ffmpeg-clean/vendor/vendor-manifest.json --compat-ffmpeg-root build/vendor-ffmpeg-nvenc11/vendor --compat-vendor-manifest build/vendor-ffmpeg-nvenc11/vendor/vendor-manifest.json --system-cxx
       - uses: actions/upload-artifact@v4
         with:
           name: tilevideofortar-linux-x86_64
@@ -68,6 +69,8 @@ jobs:
           path: |
             build/vendor-ffmpeg-clean/logs/
             build/vendor-ffmpeg-clean/build-commands.json
+            build/vendor-ffmpeg-nvenc11/logs/
+            build/vendor-ffmpeg-nvenc11/build-commands.json
           retention-days: 7
 
   smoke:
@@ -99,11 +102,29 @@ jobs:
           bundle="${archives[0]%.tar.gz}"
           cd ..
           python -S packaging/smoke_release.py "release-download/$bundle/tilevideofortar" --report smoke-${{ matrix.os }}.json
+          "release-download/$bundle/tilevideofortar" --check-env --encoder h264 --ffmpeg "$PWD/release-download/$bundle/bin/nvenc11/ffmpeg" --json > compat-h264-${{ matrix.os }}.json
+          python -S - <<'PY'
+          import json
+          from pathlib import Path
+          report = json.loads(Path('compat-h264-${{ matrix.os }}.json').read_text())
+          if report.get('success') is not True:
+              raise SystemExit('explicit nvenc11 H264 environment check did not pass')
+          for tool in ('ffmpeg', 'ffprobe'):
+              if Path(report['checks'][tool]['path']).parts[-3:] != ('bin', 'nvenc11', tool):
+                  raise SystemExit(f'compatibility check unexpectedly used another {tool}')
+          configurations = report['checks']['video']['configurations']
+          if not configurations or any(config['encoder'] != 'h264' or
+                  Path(config['ffmpeg']).parts[-3:] != ('bin', 'nvenc11', 'ffmpeg')
+                  for config in configurations):
+              raise SystemExit('compatibility video pipeline did not use the explicit H264 toolchain')
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: smoke-${{ matrix.os }}
-          path: smoke-${{ matrix.os }}.json
+          path: |
+            smoke-${{ matrix.os }}.json
+            compat-h264-${{ matrix.os }}.json
 
   publish:
     if: always() && inputs.release_tag != '' && (inputs.artifact_run_id != '' || (needs.build.result == 'success' && needs.smoke.result == 'success'))
@@ -191,6 +212,16 @@ jobs:
               report = Path('release-validation', f'smoke-{system}.json')
               if json.loads(report.read_text())['status'] != 'passed':
                   raise SystemExit(f'{system}: smoke test did not pass')
+              compatibility = json.loads(Path('release-validation', f'compat-h264-{system}.json').read_text())
+              if compatibility.get('success') is not True:
+                  raise SystemExit(f'{system}: explicit compatibility-tool H264 check did not pass')
+              for tool in ('ffmpeg', 'ffprobe'):
+                  if Path(compatibility['checks'][tool]['path']).parts[-3:] != ('bin', 'nvenc11', tool):
+                      raise SystemExit(f'{system}: compatibility check used another {tool}')
+              configs = compatibility['checks']['video']['configurations']
+              if not configs or any(config['encoder'] != 'h264' or
+                      Path(config['ffmpeg']).parts[-3:] != ('bin', 'nvenc11', 'ffmpeg') for config in configs):
+                  raise SystemExit(f'{system}: compatibility video used another toolchain')
           notes = Path('docs/releases', tag + '.md').read_text()
           notes += (f'\n\n### 今回の配布物の検証\n\n'
                     f'- Ubuntu 22.04でビルドし、同じアーカイブをUbuntu 22.04／24.04で実変換検証済み。\n'
@@ -214,6 +245,8 @@ jobs:
           sha256sum -c *.sha256
           cmp smoke-ubuntu-22.04.json ../release-validation/smoke-ubuntu-22.04.json
           cmp smoke-ubuntu-24.04.json ../release-validation/smoke-ubuntu-24.04.json
+          cmp compat-h264-ubuntu-22.04.json ../release-validation/compat-h264-ubuntu-22.04.json
+          cmp compat-h264-ubuntu-24.04.json ../release-validation/compat-h264-ubuntu-24.04.json
       - name: Publish verified release
         run: |
           test "$(gh api "repos/$GH_REPO/releases/$RELEASE_ID" --jq .draft)" = true

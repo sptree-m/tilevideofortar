@@ -15,8 +15,8 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from tarvideo import cli, doctor
-from tarvideo.encoder import EncoderConfig, EncoderError
+from tarvideo import __version__, cli, doctor
+from tarvideo.encoder import EncoderConfig, EncoderError, EncoderSelection
 from tarvideo.resources import GIB, ResourceInfo
 
 
@@ -43,7 +43,10 @@ class DoctorTests(unittest.TestCase):
             stack.enter_context(patch("tarvideo.doctor.encoder.resolve_ffmpeg", return_value="/tools/ffmpeg"))
             stack.enter_context(patch("tarvideo.doctor.encoder.resolve_ffprobe", return_value="/tools/ffprobe", side_effect=probe_error))
             stack.enter_context(patch("tarvideo.doctor._tool_check", side_effect=lambda path: {"status": "ok", "path": path, "version": "test"}))
-            selected = stack.enter_context(patch("tarvideo.doctor.encoder.select_encoders", side_effect=select))
+            selected = Mock(side_effect=select)
+            stack.enter_context(patch("tarvideo.doctor.encoder.select_encoder_groups",
+                                     side_effect=lambda *args, **kwargs: EncoderSelection([selected(*args, **kwargs)], {})))
+            stack.enter_context(patch("tarvideo.doctor.encoder.select_encoders", selected))
             stack.enter_context(patch("tarvideo.doctor._pipeline_probe", side_effect=pipeline or
                                      (lambda config, *args: {"status": "ok", "encoder": config.encoder, "frames": 4})))
             result = doctor.check_environment(requested_encoder=requested)
@@ -196,7 +199,7 @@ class DoctorTests(unittest.TestCase):
         with redirect_stdout(output), self.assertRaises(SystemExit) as stopped:
             cli.main(["--version"])
         self.assertEqual(stopped.exception.code, 0)
-        self.assertIn("1.0.0", output.getvalue())
+        self.assertIn(__version__, output.getvalue())
         with patch("tarvideo.doctor.main", return_value=0) as check, patch("tarvideo.cli.validate") as validate:
             self.assertEqual(cli.main(["--check-env", "--encoder", "h264", "--json"]), 0)
         check.assert_called_once_with(["--check-env", "--encoder", "h264", "--json"])
