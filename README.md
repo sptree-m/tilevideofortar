@@ -14,6 +14,8 @@ Ubuntu 22.04 / 24.04のIntel・AMD x64向けに、Python・NumPy・Pillow・日�
 
 展開と実行は [配布版の使い方](packaging/README_ja.md)、ビルド・互換性・同梱範囲は [RELEASE.md](docs/RELEASE.md) を参照してください。以下はソース版をセットアップする手順です。
 
+GPU実機での確認は [GPU検証手順](docs/GPU_VALIDATION.md) を参照してください。GitHubの手動ワークフローは、実際のNVIDIA GPUを持つランナーで実行します。標準CPUランナーの成功をGPU実機確認として扱いません。
+
 ## セットアップ
 
 Linux / Python 3.10以上。FFmpegと日本語対応フォントを別途用意してください。GPU利用にはNVENC対応FFmpegとNVIDIAドライバーが必要です。検証環境はFFmpeg 7.1.5 / SVT-AV1 2.3.0 / Python 3.12です。CPUでAV1を使う場合はcapped CRF対応のFFmpeg/SVT-AV1が必要です。起動時の実エンコード試験で利用できる構成を確認します。

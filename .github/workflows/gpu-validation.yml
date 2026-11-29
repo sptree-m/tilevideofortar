@@ -1,0 +1,149 @@
+name: GPU hardware validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner_label:
+        description: 'Registered Linux x64 NVIDIA NVENC runner label (for example gpu-nvenc)'
+        required: true
+        type: string
+      release_tag:
+        description: 'Published release to download and validate'
+        required: true
+        default: 'v1.1.0'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ${{ inputs.runner_label }}
+    timeout-minutes: 10
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      GPU_REPORT_DIR: gpu-validation-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: package
+        name: Download and verify the published release
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          mkdir "$GPU_REPORT_DIR"
+          release_work_dir="$(mktemp -d "$RUNNER_TEMP/tilevideo-gpu-release-XXXXXX")"
+          echo "GPU_RELEASE_WORK_DIR=$release_work_dir" >> "$GITHUB_ENV"
+          version="${RELEASE_TAG#v}"
+          bundle="tilevideofortar-$version-linux-x86_64"
+          echo "GPU_BUNDLE_NAME=$bundle" >> "$GITHUB_ENV"
+          export GPU_RELEASE_WORK_DIR="$release_work_dir" GPU_BUNDLE_NAME="$bundle"
+          python3 - <<'PY'
+          import hashlib, os, re, shutil, time
+          from pathlib import Path
+          from urllib.request import Request, urlopen
+
+          tag = os.environ['RELEASE_TAG']
+          if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', tag):
+              raise SystemExit('expected a release tag such as v1.1.0')
+          archive = os.environ['GPU_BUNDLE_NAME'] + '.tar.gz'
+          work = Path(os.environ['GPU_RELEASE_WORK_DIR'])
+          reports = Path(os.environ['GPU_REPORT_DIR'])
+          # Public download URLs do not expose unpublished draft release assets.
+          base = 'https://github.com/sptree-m/tilevideofortar/releases/download/' + tag + '/'
+          deadline = time.monotonic() + 180
+          def download(name, limit):
+              request = Request(base + name, headers={'User-Agent': 'tilevideofortar-gpu-validation'})
+              digest, size = hashlib.sha256(), 0
+              with urlopen(request, timeout=30) as response, (work / name).open('wb') as output:
+                  while True:
+                      if time.monotonic() >= deadline:
+                          raise TimeoutError('release download exceeded its time budget')
+                      block = response.read(1024 * 1024)
+                      if not block:
+                          break
+                      size += len(block)
+                      if size > limit:
+                          raise ValueError('release download exceeded its size limit')
+                      digest.update(block)
+                      output.write(block)
+              return digest.hexdigest()
+          download(archive + '.sha256', 4096)
+          checksum = (work / (archive + '.sha256')).read_text(encoding='ascii')
+          match = re.fullmatch(r'([0-9a-fA-F]{64}) [ *]' + re.escape(archive) + r'\n?', checksum)
+          if not match:
+              raise SystemExit('checksum must name exactly the requested release archive')
+          actual = download(archive, 2 * 1024**3)
+          if actual != match[1].lower():
+              raise SystemExit('release archive SHA256 does not match')
+          shutil.copyfile(work / (archive + '.sha256'), reports / 'package.sha256')
+          (reports / 'checksum.txt').write_text(archive + ': SHA256 OK\n', encoding='utf-8')
+          PY
+          tar -xzf "$release_work_dir/$bundle.tar.gz" -C "$release_work_dir"
+          test -x "$release_work_dir/$bundle/tilevideofortar"
+      - name: Record GPU model and driver
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: |
+          nvidia-smi --query-gpu=index,name,driver_version --format=csv,noheader > "$GPU_REPORT_DIR/gpu-info.csv" 2> "$GPU_REPORT_DIR/gpu-info.stderr.txt"
+      - name: Require real HEVC NVENC encoding and copy concatenation
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        run: |
+          set +e
+          "$GPU_RELEASE_WORK_DIR/$GPU_BUNDLE_NAME/tilevideofortar" --check-env --encoder hevc-nvenc --json > "$GPU_REPORT_DIR/hevc-gpu.json" 2> "$GPU_REPORT_DIR/hevc-gpu.stderr.txt"
+          doctor_exit_code=$?
+          set -e
+          printf '%s\n' "$doctor_exit_code" > "$GPU_REPORT_DIR/doctor-exit-code.txt"
+          exit "$doctor_exit_code"
+      - name: Validate GPU evidence and write summary
+        if: always()
+        run: |
+          python3 packaging/validate_gpu_report.py "$GPU_REPORT_DIR/hevc-gpu.json" --gpu-info "$GPU_REPORT_DIR/gpu-info.csv" --doctor-exit-code "$GPU_REPORT_DIR/doctor-exit-code.txt" --expected-version "${RELEASE_TAG#v}" --output "$GPU_REPORT_DIR/summary.json"
+      - name: Show concise validation result
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          path = Path(os.environ['GPU_REPORT_DIR'], 'summary.json')
+          with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a') as output:
+              if not path.is_file():
+                  output.write('GPU validation failed before a summary could be written.\n')
+              else:
+                  report = json.loads(path.read_text())
+                  output.write('GPU validation: ' + report['status'] + '\n\n')
+                  for gpu in report['gpu_devices']:
+                      output.write(f"- GPU {gpu['index']}: {gpu['name']}; driver {gpu['driver_version']}\n")
+                  if report['gpu_validation_passed']:
+                      output.write('- Verified HEVC NVENC, 3840×2160 / 30fps, two chunks / four frames, copy concatenation.\n')
+                  for error in report['errors']:
+                      output.write('- ' + error + '\n')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gpu-validation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.GPU_REPORT_DIR }}/gpu-info.csv
+            ${{ env.GPU_REPORT_DIR }}/gpu-info.stderr.txt
+            ${{ env.GPU_REPORT_DIR }}/hevc-gpu.json
+            ${{ env.GPU_REPORT_DIR }}/hevc-gpu.stderr.txt
+            ${{ env.GPU_REPORT_DIR }}/doctor-exit-code.txt
+            ${{ env.GPU_REPORT_DIR }}/checksum.txt
+            ${{ env.GPU_REPORT_DIR }}/package.sha256
+            ${{ env.GPU_REPORT_DIR }}/summary.json
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Remove only the extracted temporary release
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os, shutil
+          from pathlib import Path
+          value = os.environ.get('GPU_RELEASE_WORK_DIR')
+          if value:
+              root = Path(os.environ['RUNNER_TEMP']).resolve()
+              directory = Path(value).resolve()
+              if directory.parent != root or not directory.name.startswith('tilevideo-gpu-release-'):
+                  raise SystemExit('refusing to remove an unexpected temporary path')
+              shutil.rmtree(directory, ignore_errors=True)
+          PY
