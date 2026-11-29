@@ -67,7 +67,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--probe-seconds", type=float, default=30, help="全FFmpeg構成・GPUの互換性検査の共有時間上限秒")
     p.add_argument("--gpu-sessions", type=_auto_int, default=None, help="GPU1枚あたりの同時エンコード数（autoまたは1〜2）")
     p.add_argument("--chunk-seconds", type=_auto_float, default=None, help="動画チャンクの長さ秒（autoまたは正数）")
-    p.add_argument("--read-mode", choices=["auto", "seek", "sequential"], default="auto", help="HDDのヘッダー走査方式（autoは小範囲を実測）")
+    p.add_argument("--read-mode", choices=["auto", "seek", "bounded", "sequential"], default="auto",
+                   help="ヘッダー走査。autoはseekと上限付きboundedを比較。sequentialは全量通過読込")
     p.add_argument("--mux-buffer-gib", type=float, default=4, help="結合用チャンクと出力MP4作業コピーの合計一時容量上限GiB")
     p.add_argument("--temp-dir", type=Path, help="一時キャッシュの親フォルダ（高速なローカルSSD推奨）")
     p.add_argument("--font", type=Path, help="日本語対応フォントのパス（自動検出も可能）")

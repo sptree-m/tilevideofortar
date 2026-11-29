@@ -43,3 +43,11 @@ Releaseにはこのアーカイブ・SHA256ファイルと `smoke-ubuntu-22.04.j
 公開アーカイブは131,347,872 bytes、SHA256は `cd9ea2b40be9e1626d94a99a0f63eed21df65d469aa1d3588686b2f75af1ec3c`。添付後に再ダウンロードし、元のSHA256と4つの試験JSONとの一致を確認してから公開した。GitHubのasset digestがビルド記録と一致すること、6添付ファイルがuploaded状態であることも確認した。ローカルDebianビルドのハッシュとは区別する。
 
 このUbuntu検証もCPU試験である。旧ドライバー・A6000実機のNVENC動作と性能は対象PCでの `--check-env --encoder hevc-nvenc --json` と実データ変換で確認する。
+
+## 1.1.1の大容量tar検証（2026-11-29）
+
+固定Python依存とmodern専用FFmpegを使った全269テストが46.391秒で成功した。[実行ログ](usb-tar-test-results.txt) を保存した。新しいbounded reader、校正領域間のdiscard予算共有、unsafeなauto選択拒否、ヘッダー終了時のcounter固定、700／701／710枚の2倍速時間計算、GPU手動検証の結果判定も含む。GPU実機試験は含まない。
+
+`tests/test_large_tar.py` は論理8,029,942,784 bytesの通常USTARを、ホスト上の疎なファイルとして作る。GNU sparse画像メンバーではない。空白入りの `xxxx/cam undis` とJPEG名、同名DIR項目前後、11他カメラ、似たprefix、異なる先頭フォルダ、逆の物理順にある701枚の小さな合成JPEGを混在させた。seek／boundedとも71枚を抽出し、自然順の採用画素・正確なpayload読込量・4GiBを越えるseekを検証した。巨大な非対象payload内部のreadをguardで拒否し、誤って8GBを読み始めた場合は即失敗する。
+
+このfixtureでのアプリread量はseek 2,245,317 bytes、bounded 19,021,804 bytes。採用JPEGは両方式とも45,440 bytes、bounded discardは16,776,487 bytesで16MiB以内だった。小さなJPEGと疎なファイルの測定であり、実8MP画像のサイズや、実USB HDDの物理読込量・所要時間を示す数値ではない。8MP JPEGは別の既存実変換試験で確認する。先頭フォルダが変わる場合の照合変更は利用者の回答待ちで、今回は既存の正確な相対パス指定を維持する。

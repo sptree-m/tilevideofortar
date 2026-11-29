@@ -457,16 +457,19 @@ def tune_startup(paths, args, configs, strategy, resource_info, logger, *, encod
     if manual_read == "auto" and deadline - time.monotonic() > 0.15:
         try:
             read_report = archive.benchmark_read_modes(sample, deadline=min(deadline, time.monotonic() + budget * 0.15))
-            read_mode = read_report.get("selected_mode", "seek")
+            measured_mode = read_report.get("selected_mode", "seek")
+            # A stale or malformed benchmark must never enable an unbounded
+            # read-and-discard scan of a multi-gigabyte tar automatically.
+            read_mode = measured_mode if measured_mode in ("seek", "bounded") else "seek"
             report["read_benchmark"] = read_report
             report["read_trials"] = read_report.get("trials", [])
             report["read_selection"] = {key: read_report[key] for key in ("status", "reason", "chosen_from_trials")
                                         if key in read_report}
-            improvement = read_report.get("relative_improvement")
-            if (read_mode == "sequential" and read_report.get("chosen_from_trials")
-                    and isinstance(improvement, (int, float)) and math.isfinite(improvement)
-                    and improvement > 0):
-                header_time_factor = max(0.01, 1 - improvement)
+            report["read_selection"].update(benchmark_selected_mode=measured_mode, selected_mode=read_mode)
+            if measured_mode not in ("seek", "bounded"):
+                report["read_selection"].update(
+                    status="fallback", benchmark_reason=read_report.get("reason"),
+                    reason="auto permits only seek or bounded; unsafe or unknown benchmark mode rejected")
         except Exception as exc:
             report["read_trial_error"] = str(exc)
     payloads, tiles = [], []
@@ -550,7 +553,7 @@ def tune_startup(paths, args, configs, strategy, resource_info, logger, *, encod
                           sample.report.get("read_seconds", 0)) * len(paths) / archives_sampled
     report["io_model"] = dict(header_time_factor=header_time_factor,
                               selected_payload_read_time_factor=1.0,
-                              assumption="bounded same-header-workload ratio extrapolated to input; not a cold-HDD guarantee")
+                              assumption="sampled seek-scan header time retained; bounded microbenchmark gain is not extrapolated beyond its per-tar discard budget; cache uncontrolled")
     log_root = Path(args.output) / "tuning-logs"
     log_root.mkdir(exist_ok=True)
     report["log_directory"] = str(log_root.name)

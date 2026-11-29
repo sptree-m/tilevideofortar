@@ -63,7 +63,7 @@ class TuningTests(unittest.TestCase):
                             frames_per_second=rate, startup_seconds=0.001,
                             mux_success=False, mux_seconds=None)
         with patch("tarvideo.tuning.archive.sample_for_tuning", return_value=sample or self.sample) as sample_call, \
-                patch("tarvideo.tuning.archive.benchmark_read_modes", return_value=read_report or {"selected_mode": "sequential", "trials": [{"mode": "seek"}]}), \
+                patch("tarvideo.tuning.archive.benchmark_read_modes", return_value=read_report or {"selected_mode": "bounded", "trials": [{"mode": "seek"}]}), \
                 patch("tarvideo.tuning._decode_benchmark", side_effect=decode), \
                 patch("tarvideo.tuning.encoder.benchmark_encoders", side_effect=encode):
             result = tune_startup([self.root / f"{n}.tar" for n in range(path_count)], self.args,
@@ -228,7 +228,7 @@ class TuningTests(unittest.TestCase):
         result, sampled = self.call()
         self.assertEqual(result.strategy.decode_workers, 4)
         self.assertEqual(result.strategy.encoder_threads, 4)
-        self.assertEqual(result.read_mode, "sequential")
+        self.assertEqual(result.read_mode, "bounded")
         self.assertEqual(result.configs[0].quality, 26)
         self.assertEqual(result.configs[0].preset, "veryfast")
         successful = [t for t in result.report["trials"] if t["success"]]
@@ -257,15 +257,42 @@ class TuningTests(unittest.TestCase):
         self.assertEqual(result.max_decode_workers, 3)
         self.assertTrue(all(t["workers"] == 3 and t["encoder_threads"] == 2 for t in result.report["trials"]))
 
-    def test_measured_sequential_gain_scales_header_cost_but_not_payload_reads(self):
+    def test_bounded_microbenchmark_gain_does_not_discount_full_archive_header_cost(self):
         self.sample.report.update(header_seconds=2.0, read_seconds=3.0)
-        result, _ = self.call(read_report={"selected_mode": "sequential", "chosen_from_trials": True,
+        result, _ = self.call(read_report={"selected_mode": "bounded", "chosen_from_trials": True,
                                           "relative_improvement": 0.75, "trials": []})
-        self.assertEqual(result.report["io_model"]["header_time_factor"], 0.25)
-        # 1000 archives: header2*.25 + selected-payload read3 = 3500 seconds.
-        self.assertTrue(all(t["predicted_conversion_seconds"] >= 3500
+        self.assertEqual(result.read_mode, "bounded")
+        self.assertEqual(result.report["io_model"]["header_time_factor"], 1.0)
+        # The bounded budget can run out long before an 8GB tar ends. Keep the
+        # sampled seek cost: 1000 archives * (header2 + selected-payload read3).
+        self.assertTrue(all(t["predicted_conversion_seconds"] >= 5000
                             for t in result.report["trials"] if t["success"]))
         self.assertTrue(result.report["read_benchmark"]["chosen_from_trials"])
+        self.assertEqual(result.report["read_benchmark"]["relative_improvement"], 0.75)
+        self.assertIn("not extrapolated", result.report["io_model"]["assumption"])
+
+    def test_auto_rejects_unbounded_and_unknown_modes_but_keeps_raw_benchmark_records(self):
+        for mode in ("sequential", "unexpected-mode", None):
+            with self.subTest(mode=mode):
+                raw = dict(selected_mode=mode, chosen_from_trials=True,
+                           relative_improvement=0.99, reason="small warm-cache trial",
+                           trials=[dict(mode=mode, status="success", bytes=4096)])
+                result, _ = self.call(read_report=raw)
+                self.assertEqual(result.read_mode, "seek")
+                self.assertEqual(result.report["read_benchmark"], raw)
+                self.assertEqual(result.report["read_trials"], raw["trials"])
+                self.assertEqual(result.report["read_selection"]["status"], "fallback")
+                self.assertEqual(result.report["read_selection"]["benchmark_selected_mode"], mode)
+                self.assertEqual(result.report["read_selection"]["selected_mode"], "seek")
+                self.assertIn("rejected", result.report["read_selection"]["reason"])
+                self.assertEqual(result.report["io_model"]["header_time_factor"], 1.0)
+
+    def test_explicit_sequential_is_preserved_without_automatic_read_mode_benchmark(self):
+        self.args.read_mode = "sequential"
+        result, _ = self.call()
+        self.assertEqual(result.read_mode, "sequential")
+        self.assertEqual(result.report["selected"]["read_mode"], "sequential")
+        self.assertNotIn("read_benchmark", result.report)
 
     def test_failed_or_invalid_fast_trials_are_not_selected(self):
         def encode(configs, frames, sessions, deadline, directory, *, external_cancel=None):

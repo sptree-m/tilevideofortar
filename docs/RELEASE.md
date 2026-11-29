@@ -2,9 +2,11 @@
 
 対象はUbuntu 22.04 / 24.04のIntel・AMD x86_64。複数のNVENC API世代を同梱する配布版を1.1.0とする。CPU専用にも対応し、A6000などでのGPU圧縮は対象機の実試験に成功した場合に使う。JPEG/Pillowによる画像読込・縮小は従来のままとする。
 
+1.1.1では大きなUSB HDD上のtarに対する自動ヘッダー探索を修正し、全量sequentialを自動で選ばず、seekと読み捨て上限付きboundedを比較する。
+
 ## 配布物と外部依存
 
-Python 3.12、NumPy、Pillowと必要なネイティブ依存をPyInstallerのonedir形式へ同梱し、FFmpegとffprobeも配布フォルダへ含める。初回起動ごとの全量展開を避けるため、onefile形式にはしない。`tilevideofortar-1.1.0-linux-x86_64.tar.gz` を展開し、フォルダ内の `./tilevideofortar` を実行する。利用者によるPython・pip・仮想環境・システムFFmpegの準備は不要。
+Python 3.12、NumPy、Pillowと必要なネイティブ依存をPyInstallerのonedir形式へ同梱し、FFmpegとffprobeも配布フォルダへ含める。初回起動ごとの全量展開を避けるため、onefile形式にはしない。`tilevideofortar-1.1.1-linux-x86_64.tar.gz` を展開し、フォルダ内の `./tilevideofortar` を実行する。利用者によるPython・pip・仮想環境・システムFFmpegの準備は不要。
 
 ローカル配布ビルドは `--system-cxx` を使い、glibc 2.35以上・`libstdc++6`・`libgcc-s1` をUbuntu標準のOSランタイムとして利用する。ビルドホストのlibstdc++/libgccを同梱して新しいglibc依存を持ち込まない。通常のUbuntuワークステーションには存在するが、最小構成のOSで欠落している場合は標準ランタイムが必要となる。これはGPU利用時に追加で必要なNVIDIAドライバーとは別の前提である。
 

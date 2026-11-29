@@ -497,7 +497,7 @@ class ReadModeAndTuningTests(unittest.TestCase):
         ])
         original_extract = tarfile.TarFile.extractfile
         results = []
-        for mode in ("seek", "sequential"):
+        for mode in ("seek", "bounded", "sequential"):
             with mock.patch.object(tarfile.TarFile, "extractfile", autospec=True,
                                    side_effect=original_extract) as extracted:
                 clip = archive_module.prepare_page([path], "camera/front", self.root / mode,
@@ -513,7 +513,9 @@ class ReadModeAndTuningTests(unittest.TestCase):
             self.assertEqual(clip.read_bytes, clip.header_read_bytes + clip.payload_read_bytes)
             results.append(clip)
         self.assertEqual(results[0].cache_path.read_bytes(), results[1].cache_path.read_bytes())
+        self.assertEqual(results[0].cache_path.read_bytes(), results[2].cache_path.read_bytes())
         self.assertGreater(results[1].read_bytes, results[0].read_bytes)
+        self.assertGreaterEqual(results[2].read_bytes, results[1].read_bytes)
 
     def test_sequential_headers_do_not_reread_other_camera_payload_gaps(self):
         members = []
@@ -680,7 +682,7 @@ class ReadModeAndTuningTests(unittest.TestCase):
         sample = archive_module.ProbeSample([], {"region_header_offsets": [[0, 4096], [8192, 12288]]},
                                             [(path, 0, 4608), (path, 8192, 12800)])
         payload = path.read_bytes()
-        for discard_delay, expected_mode in ((0.003, "sequential"), (0.009, "seek")):
+        for discard_delay, expected_mode in ((0.003, "bounded"), (0.009, "seek")):
             with self.subTest(discard_delay=discard_delay):
                 clock = [0.0]
 
@@ -700,7 +702,7 @@ class ReadModeAndTuningTests(unittest.TestCase):
                     report = archive_module.benchmark_read_modes(sample, 100)
                 self.assertEqual(report["selected_mode"], expected_mode)
                 self.assertEqual([trial["mode"] for trial in report["trials"]],
-                                 ["seek", "sequential", "sequential", "seek"])
+                                 ["seek", "bounded", "bounded", "seek"])
                 self.assertEqual(report["cache_state"], "uncontrolled")
                 self.assertLessEqual(report["read_bytes"], report["byte_limit"])
 
@@ -710,6 +712,245 @@ class ReadModeAndTuningTests(unittest.TestCase):
         self.assertEqual(report["selected_mode"], "seek")
         self.assertFalse(report["chosen_from_trials"])
         self.assertTrue(all(trial["status"] == "failed" for trial in report["trials"]))
+
+    def test_bounded_forward_gap_accepts_64k_and_seeks_for_one_more_byte(self):
+        self.assertEqual(archive_module.BOUNDED_FORWARD_GAP, 64 * 1024)
+        for gap in (64 * 1024, 64 * 1024 + 1):
+            with self.subTest(gap=gap):
+                source = io.BytesIO(b"x" * gap)
+                measured = archive_module._ReadModeFile(source, "bounded")
+                self.assertEqual(measured.seek(gap), gap)
+                discarded = gap if gap == 64 * 1024 else 0
+                self.assertEqual(measured.bytes_read, discarded)
+                self.assertEqual(measured.discard_bytes, discarded)
+                self.assertEqual(measured.discard_budget.used, discarded)
+                self.assertEqual(measured.seek_count, int(discarded == 0))
+                self.assertFalse(source.closed)
+
+    def test_bounded_budget_switches_whole_gap_to_seek_without_partial_discard(self):
+        self.assertEqual(archive_module._DiscardBudget().limit, 16 * 1024 ** 2)
+        budget = archive_module._DiscardBudget(limit=12)
+        measured = archive_module._ReadModeFile(io.BytesIO(b"x" * 100), "bounded",
+                                                discard_budget=budget)
+        measured.seek(8)
+        self.assertEqual((budget.used, measured.discard_bytes, measured.seek_count), (8, 8, 0))
+        measured.seek(16)  # Eight-byte gap exceeds the four-byte allowance.
+        self.assertEqual((budget.used, measured.discard_bytes, measured.seek_count), (8, 8, 1))
+        measured.seek(20)  # The remaining four-byte gap still fits.
+        self.assertEqual((budget.used, measured.discard_bytes, measured.seek_count), (12, 12, 1))
+        measured.seek(21)
+        self.assertEqual((budget.used, measured.discard_bytes, measured.seek_count), (12, 12, 2))
+
+    def test_direct_metadata_reads_do_not_consume_discard_allowance(self):
+        budget = archive_module._DiscardBudget(limit=8)
+        measured = archive_module._ReadModeFile(io.BytesIO(b"x" * 8192), "bounded",
+                                                discard_budget=budget)
+        self.assertEqual(len(measured.read(512)), 512)
+        self.assertEqual(len(measured.read(4096)), 4096)
+        self.assertEqual((budget.used, measured.discard_bytes), (0, 0))
+        measured.seek(4616)
+        self.assertEqual((measured.bytes_read, measured.discard_bytes, budget.used), (4616, 8, 8))
+
+    def test_seek_and_explicit_sequential_modes_preserve_their_policies(self):
+        for mode, expected_bytes, expected_seeks in (("seek", 0, 1), ("sequential", 32, 0)):
+            with self.subTest(mode=mode):
+                budget = archive_module._DiscardBudget(limit=4)
+                measured = archive_module._ReadModeFile(io.BytesIO(b"x" * 100), mode,
+                                                        discard_budget=budget)
+                measured.seek(32)
+                self.assertEqual(measured.bytes_read, expected_bytes)
+                self.assertEqual(measured.discard_bytes, expected_bytes)
+                self.assertEqual(measured.seek_count, expected_seeks)
+                self.assertEqual(budget.used, 0)
+
+    def test_failed_discard_read_counts_only_completed_bytes(self):
+        class ReadFailure(io.BytesIO):
+            calls = 0
+
+            def read(self, size=-1):
+                self.calls += 1
+                if self.calls > 1:
+                    raise OSError("injected read failure")
+                return super().read(min(size, 4))
+
+        source = ReadFailure(b"x" * 100)
+        budget = archive_module._DiscardBudget(limit=20)
+        measured = archive_module._ReadModeFile(source, "bounded", discard_budget=budget)
+        with self.assertRaisesRegex(OSError, "injected read failure"):
+            measured.seek(8)
+        self.assertEqual((measured.bytes_read, measured.discard_bytes, budget.used), (4, 4, 4))
+        self.assertEqual((measured.seek_count, source.tell()), (0, 4))
+        self.assertFalse(source.closed)  # The reader owns the source handle.
+
+    def test_failed_underlying_seek_counts_attempt_without_spending_budget(self):
+        class SeekFailure(io.BytesIO):
+            def seek(self, *args):
+                raise OSError("injected seek failure")
+
+        source = SeekFailure(b"x" * 100)
+        budget = archive_module._DiscardBudget(limit=20)
+        measured = archive_module._ReadModeFile(source, "bounded", discard_budget=budget)
+        with self.assertRaisesRegex(OSError, "injected seek failure"):
+            measured.seek(64 * 1024 + 1)
+        self.assertEqual((measured.bytes_read, measured.discard_bytes, budget.used), (0, 0, 0))
+        self.assertEqual((measured.seek_count, source.tell()), (1, 0))
+        self.assertFalse(source.closed)
+
+    def test_cancelled_partial_discard_preserves_stats_and_budget(self):
+        cancelled = threading.Event()
+
+        class CancelAfterRead(io.BytesIO):
+            def read(self, size=-1):
+                data = super().read(min(size, 4))
+                cancelled.set()
+                return data
+
+        source = CancelAfterRead(b"x" * 100)
+        budget = archive_module._DiscardBudget(limit=20)
+        measured = archive_module._ReadModeFile(source, "bounded", cancelled, discard_budget=budget)
+        with self.assertRaises(CancelledError):
+            measured.seek(8)
+        self.assertEqual((measured.bytes_read, measured.discard_bytes, budget.used), (4, 4, 4))
+        self.assertEqual((measured.seek_count, source.tell()), (0, 4))
+        with self.assertRaises(CancelledError):
+            measured.seek(0)
+        self.assertEqual(measured.seek_count, 0)
+        self.assertFalse(source.closed)
+
+    def test_header_stats_freeze_before_selected_payload_seeks(self):
+        path = self.tar([(f"camera/front/{index}.jpg", self.jpeg(index + 30))
+                         for index in reversed(range(21))])
+        original_extract = tarfile.TarFile.extractfile
+        for mode in ("seek", "bounded", "sequential"):
+            with self.subTest(mode=mode):
+                snapshots = []
+
+                def capture_header_end(source, member, *args, **kwargs):
+                    measured = source.fileobj
+                    snapshots.append((measured, measured.bytes_read,
+                                      measured.discard_bytes, measured.seek_count))
+                    return original_extract(source, member, *args, **kwargs)
+
+                with mock.patch.object(tarfile.TarFile, "extractfile", new=capture_header_end):
+                    clip = prepare_clip(path, "camera/front", self.root / f"freeze-{mode}.rgb",
+                                        read_mode=mode)
+                measured, read_bytes, discard_bytes, seek_count = snapshots[0]
+                self.assertEqual((clip.header_read_bytes, clip.header_discard_bytes, clip.header_seek_count),
+                                 (read_bytes, discard_bytes, seek_count))
+                self.assertGreater(measured.seek_count, clip.header_seek_count)
+                self.assertEqual(measured.discard_bytes, clip.header_discard_bytes)
+                self.assertEqual(clip.payload_read_bytes, sum(len(self.jpeg(index + 30))
+                                                            for index in (0, 10, 20)))
+
+    def test_failed_or_cancelled_header_scan_closes_input_and_preserves_metrics(self):
+        path = self.tar([("camera/front/0.jpg", self.jpeg(40)),
+                         ("camera/front/1.jpg", self.jpeg(80))])
+        payload = path.read_bytes()
+        original_open = Path.open
+        original_reader = archive_module._ReadModeFile
+        for failure in ("read", "seek", "cancel"):
+            with self.subTest(failure=failure):
+                cancelled = threading.Event()
+                readers = []
+
+                class FaultySource(io.BytesIO):
+                    read_calls = 0
+
+                    def read(self, size=-1):
+                        self.read_calls += 1
+                        if self.read_calls > 1 and failure == "read":
+                            raise OSError("injected header read failure")
+                        data = super().read(size)
+                        if self.read_calls > 1 and failure == "cancel":
+                            cancelled.set()
+                        return data
+
+                    def seek(self, offset, whence=0):
+                        if failure == "seek":
+                            raise OSError("injected header seek failure")
+                        return super().seek(offset, whence)
+
+                source = FaultySource(payload)
+
+                def open_input(opened_path, *args, **kwargs):
+                    return source if opened_path == path else original_open(opened_path, *args, **kwargs)
+
+                def record_reader(*args, **kwargs):
+                    reader = original_reader(*args, **kwargs)
+                    readers.append(reader)
+                    return reader
+
+                with mock.patch.object(Path, "open", new=open_input), \
+                     mock.patch("tarvideo.archive._ReadModeFile", side_effect=record_reader):
+                    if failure == "cancel":
+                        with self.assertRaises(CancelledError):
+                            prepare_clip(path, "camera/front", self.root / "cancel.rgb",
+                                         read_mode="bounded", cancel=cancelled)
+                    else:
+                        clip = prepare_clip(path, "camera/front", self.root / "failure.rgb",
+                                            read_mode="seek" if failure == "seek" else "bounded")
+                        self.assertTrue(clip.errors)
+                        self.assertEqual(clip.header_read_bytes, readers[0].bytes_read)
+                        self.assertEqual(clip.header_discard_bytes, readers[0].discard_bytes)
+                        self.assertEqual(clip.header_seek_count, readers[0].seek_count)
+                        self.assertEqual(clip.payload_read_bytes, 0)
+                self.assertTrue(source.closed)
+                self.assertLessEqual(readers[0].discard_budget.used, readers[0].discard_budget.limit)
+
+    def test_calibration_shares_tar_discard_budget_across_two_regions(self):
+        path = self.root / "shared.tar"
+        path.write_bytes(b"x" * 16384)
+        sample = archive_module.ProbeSample([], {"region_header_offsets": [[0, 4096], [8192, 12288]]},
+                                            [(path, 0, 4608), (path, 8192, 12800)])
+        original_budget = archive_module._DiscardBudget
+        original_guard = archive_module._CalibrationReadFile
+        global_budgets = []
+
+        def record_guard(source, deadline, budget):
+            global_budgets.append(budget)
+            return original_guard(source, deadline, budget)
+
+        with mock.patch("tarvideo.archive._DiscardBudget", side_effect=lambda: original_budget(limit=5000)), \
+             mock.patch("tarvideo.archive._CalibrationReadFile", side_effect=record_guard):
+            report = archive_module.benchmark_read_modes(sample, time.monotonic() + 3)
+        bounded = [trial for trial in report["trials"] if trial["mode"] == "bounded"]
+        self.assertEqual([(trial["discard_budget_before"], trial["discard_budget_after"])
+                          for trial in bounded], [(0, 3584), (3584, 3584)])
+        self.assertEqual([trial["discard_bytes"] for trial in bounded], [3584, 0])
+        self.assertEqual(list(report["discard_bytes_per_tar"].values()), [3584])
+        self.assertTrue(all(budget is global_budgets[0] for budget in global_budgets))
+        self.assertEqual(global_budgets[0]["limit"], 32 * 1024 ** 2)
+        self.assertEqual(report["read_bytes"], sum(trial["bytes"] for trial in report["trials"]))
+        self.assertLessEqual(report["read_bytes"], report["byte_limit"])
+
+    def test_expired_calibration_does_not_open_inputs_and_keeps_seek(self):
+        sample = archive_module.ProbeSample([], {}, [(self.root / "unopened.tar", 0, 4096)])
+        with mock.patch.object(Path, "open", side_effect=AssertionError("expired probe opened input")):
+            report = archive_module.benchmark_read_modes(sample, time.monotonic() - 1)
+        self.assertEqual(report["selected_mode"], "seek")
+        self.assertFalse(report["chosen_from_trials"])
+        self.assertEqual(report["reason"], "deadline")
+        self.assertEqual((report["read_bytes"], report["trials"]), (0, []))
+
+    def test_failed_later_calibration_region_falls_back_and_closes_all_handles(self):
+        path = self.root / "short.tar"
+        sample = archive_module.ProbeSample([], {"region_header_offsets": [[0, 4096], [8192, 12288]]},
+                                            [(path, 0, 4608), (path, 8192, 12800)])
+        handles = []
+
+        def open_source(*args, **kwargs):
+            source = io.BytesIO(b"x" * 8192)
+            handles.append(source)
+            return source
+
+        with mock.patch.object(Path, "open", side_effect=open_source):
+            report = archive_module.benchmark_read_modes(sample, time.monotonic() + 3)
+        self.assertEqual([trial["status"] for trial in report["trials"]],
+                         ["success", "success", "failed", "failed"])
+        self.assertEqual(report["selected_mode"], "seek")
+        self.assertFalse(report["chosen_from_trials"])
+        self.assertEqual(report["reason"], "failed_or_incomplete_trials_fallback_seek")
+        self.assertTrue(all(source.closed for source in handles))
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-# tilevideofortar 1.1.0 配布版の使い方
+# tilevideofortar 1.1.1 配布版の使い方
 
 Ubuntu 22.04 / 24.04、Intel・AMDの64bit x86_64向けの配布物です。Python 3.12、NumPy、Pillow、日本語フォントに加え、FFmpegとffprobeも同梱しています。Python・pip・仮想環境・システムFFmpegのセットアップは不要です。
 
@@ -9,16 +9,16 @@ OS標準ランタイムのglibc 2.35以上、`libstdc++6`、`libgcc-s1` を利�
 アーカイブと同名のSHA256ファイルを同じ場所へ置き、自分が書き込める場所で実行します。
 
 ```sh
-sha256sum -c tilevideofortar-1.1.0-linux-x86_64.tar.gz.sha256
-tar xzf tilevideofortar-1.1.0-linux-x86_64.tar.gz
-cd tilevideofortar-1.1.0-linux-x86_64
+sha256sum -c tilevideofortar-1.1.1-linux-x86_64.tar.gz.sha256
+tar xzf tilevideofortar-1.1.1-linux-x86_64.tar.gz
+cd tilevideofortar-1.1.1-linux-x86_64
 ./tilevideofortar --version
 ```
 
-バージョン表示は `tilevideofortar 1.1.0` です。`tilevideofortar` 本体だけを移動せず、`_internal` と `bin`、`vendor` を含む展開フォルダ全体を保持してください。別の作業フォルダから使うときは、実際の展開先のフルパスを指定します。
+バージョン表示は `tilevideofortar 1.1.1` です。`tilevideofortar` 本体だけを移動せず、`_internal` と `bin`、`vendor` を含む展開フォルダ全体を保持してください。別の作業フォルダから使うときは、実際の展開先のフルパスを指定します。
 
 ```sh
-/path/to/tilevideofortar-1.1.0-linux-x86_64/tilevideofortar --version
+/path/to/tilevideofortar-1.1.1-linux-x86_64/tilevideofortar --version
 ```
 
 通常ユーザーで実行してください。アプリをsudoで起動したり、配置先をchmod 777にする必要はありません。配置フォルダは読み取り専用でも使えますが、出力先と一時領域には書込み権限が必要です。
@@ -98,6 +98,10 @@ RTX A6000はAV1エンコード非対応ですが、HEVC NVENCを使えれば正�
 ```
 
 入力は非圧縮の `.tar` です。指定した1カメラの画像を1fpsへ間引き、既定では2倍速・4K30fps・左上カウンタ＋画像47枠のMP4を最大20分ごとに作ります。tarごとの実画像数から時間を計算し、終了後はENDED、未使用枠はEMPTY、画像0枚はNO IMAGESで区別します。
+
+空白入りの値は `--image-dir 'xxxx/cam undis'` のように引用符で囲みます。tar内のJPEG名に含まれる空白はそのまま扱います。同名の空ディレクトリ項目は画像として数えず、後続JPEGの探索も続けます。先頭の `xxxx` も正確な相対パスに含める方式です。
+
+1.1.1の `--read-mode auto` はseekと上限付きboundedを比較し、8GB tarの全量sequential読込を自動では選びません。boundedの読み捨ては64KiB以下のギャップ・tarごと16MiB以内です。ヘッダーや採用JPEGのread量は別で、OS先読みを含む実USB HDDの時間は実機で確認します。700枚なら70サンプルとなり、47tarの縮小RGBは約1.55GB/ページです。入力USB HDDと別のSSDへ `--temp-dir` と出力先を置くと、読み書きの競合を抑えられます。
 
 出力先は新規または空のフォルダにしてください。既存ファイルを上書きしないため、同じ出力先で再実行する場合は別の空フォルダを指定します。入力tarは書き換えません。途中再開には対応していません。
 

@@ -285,7 +285,8 @@ def run_pipeline(paths, args, configs, strategy, manifest, logger, checkpoint=la
         metrics = {'samples': sum(c.sample_count for c in clips), 'prepare_seconds': elapsed,
                    'encoder_backlog': len(pending) + len(ready), 'encoder_slots': len(actors)}
         for name in ('header_seconds', 'read_seconds', 'decode_wait_seconds', 'cache_write_seconds',
-                     'read_bytes', 'header_read_bytes', 'payload_read_bytes', 'header_count'):
+                     'read_bytes', 'header_read_bytes', 'payload_read_bytes', 'header_count',
+                     'header_discard_bytes', 'header_seek_count'):
             page[name] = sum(getattr(c, name, 0) for c in clips)
             metrics[name] = page[name]
         manifest['pages'].append(page)
@@ -297,6 +298,10 @@ def run_pipeline(paths, args, configs, strategy, manifest, logger, checkpoint=la
                           source_duration_seconds=clip.image_count / args.source_fps,
                           playback_frames=durations[index], playback_duration_seconds=durations[index] / args.output_fps,
                           valid_count=clip.valid_count, errors=clip.errors, error_count=clip.error_count,
+                          header_read_bytes=getattr(clip, 'header_read_bytes', 0),
+                          payload_read_bytes=getattr(clip, 'payload_read_bytes', 0),
+                          header_discard_bytes=getattr(clip, 'header_discard_bytes', 0),
+                          header_seek_count=getattr(clip, 'header_seek_count', 0),
                           status='error' if bad else 'ok', preprocess_seconds=clip.elapsed_seconds, intervals=[])
             page['clips'].append(record)
             totals = manifest['totals']

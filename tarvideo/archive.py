@@ -27,6 +27,8 @@ ARCHIVE_SUFFIXES = (".tar",)
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 MAX_RECORDED_ERRORS = 100
 ARCHIVE_READ_ERRORS = (tarfile.TarError, OSError, EOFError)
+BOUNDED_FORWARD_GAP = 64 * 1024
+BOUNDED_DISCARD_LIMIT = 16 * 1024 ** 2
 
 
 class ResourceError(RuntimeError):
@@ -120,12 +122,20 @@ class PreparedClip:
     read_bytes: int = 0
     header_read_bytes: int = 0
     payload_read_bytes: int = 0
+    header_discard_bytes: int = 0
+    header_seek_count: int = 0
     header_count: int = 0
 
     def add_error(self, message: str) -> None:
         self.error_count += 1
         if len(self.errors) < MAX_RECORDED_ERRORS:
             self.errors.append(message)
+
+
+@dataclass
+class _DiscardBudget:
+    limit: int = BOUNDED_DISCARD_LIMIT
+    used: int = 0
 
 
 class _ReadModeFile:
@@ -136,13 +146,16 @@ class _ReadModeFile:
     """
     block_size = 1024 * 1024
 
-    def __init__(self, source, mode="seek", cancel=None):
-        if mode not in {"seek", "sequential"}:
-            raise ValueError("read_mode must be 'seek' or 'sequential'")
+    def __init__(self, source, mode="seek", cancel=None, *, discard_budget=None):
+        if mode not in {"seek", "bounded", "sequential"}:
+            raise ValueError("read_mode must be 'seek', 'bounded' or 'sequential'")
         self.source = source
         self.read_mode = mode
         self.cancel = cancel
         self.bytes_read = 0
+        self.discard_bytes = 0
+        self.seek_count = 0
+        self.discard_budget = discard_budget if discard_budget is not None else _DiscardBudget()
 
     def __getattr__(self, name):
         return getattr(self.source, name)
@@ -153,17 +166,32 @@ class _ReadModeFile:
         self.bytes_read += len(data)
         return data
 
+    def _seek_source(self, offset, whence=0):
+        _check_cancel(self.cancel)
+        # Count application-level underlying seek attempts, not physical HDD
+        # movements: kernel buffering and device positioning are not observed.
+        self.seek_count += 1
+        return self.source.seek(offset, whence)
+
     def seek(self, offset, whence=0):
-        if self.read_mode != "sequential" or whence == 2:
-            return self.source.seek(offset, whence)
+        _check_cancel(self.cancel)
+        if self.read_mode == "seek" or whence not in (0, 1):
+            return self._seek_source(offset, whence)
         current = self.source.tell()
         target = offset if whence == 0 else current + offset
         if target <= current:
-            return self.source.seek(target)
+            return self._seek_source(target)
+        gap = target - current
+        if self.read_mode == "bounded" and (gap > BOUNDED_FORWARD_GAP
+                or gap > self.discard_budget.limit - self.discard_budget.used):
+            return self._seek_source(target)
         while current < target:
             data = self.read(min(self.block_size, target - current))
             if not data:
-                return self.source.seek(target)
+                return self._seek_source(target)
+            self.discard_bytes += len(data)
+            if self.read_mode == "bounded":
+                self.discard_budget.used += len(data)
             current += len(data)
         return current
 
@@ -317,8 +345,8 @@ def _prepare_page(
     """
     prefix = _validate_preparation(image_dir, source_fps, sample_fps, max_member_bytes,
                                    max_pixels, pending_bytes, cache_limit_bytes)
-    if read_mode not in {"seek", "sequential"}:
-        raise ValueError("read_mode must be 'seek' or 'sequential'")
+    if read_mode not in {"seek", "bounded", "sequential"}:
+        raise ValueError("read_mode must be 'seek', 'bounded' or 'sequential'")
     _check_cancel(cancel)
     owned_pool = decode_pool is None
     if owned_pool:
@@ -451,6 +479,8 @@ def _prepare_page(
                     clip.header_seconds += time.monotonic() - header_started
                     if measured_file is not None:
                         clip.header_read_bytes = measured_file.bytes_read
+                        clip.header_discard_bytes = measured_file.discard_bytes
+                        clip.header_seek_count = measured_file.seek_count
                         # Sequential discard is a header-scan choice only.
                         # Selected images are sparse among all camera payloads;
                         # read them directly in increasing physical offset order.
@@ -595,7 +625,8 @@ def prepare_page(
 ) -> list[PreparedClip]:
     """Read tar files one at a time and decode selected images concurrently.
 
-    read_mode controls header traversal. Selected image payloads always use
+    read_mode controls header traversal; bounded reads at most 64-KiB gaps
+    with a cumulative 16-MiB discard budget per tar. Selected payloads use
     direct forward-ordered seeks, regardless of the header traversal mode.
     """
     _validate_preparation(image_dir, source_fps, sample_fps, max_member_bytes,
@@ -809,20 +840,54 @@ def sample_for_tuning(
     return ProbeSample(payloads, report, regions)
 
 
-def benchmark_read_modes(sample: ProbeSample, deadline) -> dict:
-    """Compare bounded real forward header seeks against read-and-discard.
 
-    Region order is fixed, but candidate order alternates between disjoint
-    regions. This reduces first/second-order bias without claiming cold-cache
-    measurements. No OS cache is flushed and input files are never modified.
+class _CalibrationReadFile:
+    """Apply the shared trial deadline/read budget below the production policy."""
+    def __init__(self, source, deadline, budget):
+        self.source = source
+        self.deadline = deadline
+        self.budget = budget
+
+    def __getattr__(self, name):
+        return getattr(self.source, name)
+
+    def check(self):
+        if time.monotonic() >= self.deadline:
+            raise _ProbeLimit("deadline")
+
+    def seek(self, offset, whence=0):
+        self.check()
+        return self.source.seek(offset, whence)
+
+    def read(self, size=-1):
+        self.check()
+        if size < 0 or self.budget["used"] + size > self.budget["limit"]:
+            raise _ProbeLimit("read_byte_limit")
+        data = self.source.read(size)
+        self.budget["used"] += len(data)
+        return data
+
+
+def benchmark_read_modes(sample: ProbeSample, deadline) -> dict:
+    """Compare seek and the exact bounded policy used for production headers.
+
+    Candidate order alternates between disjoint regions. The bounded candidate
+    shares its discard allowance across every region of the same tar. Cache
+    state is uncontrolled; no global cache flush or input modification occurs.
     """
+    if not math.isfinite(deadline):
+        raise ValueError("read calibration deadline must be finite")
     started = time.monotonic()
     result = dict(selected_mode="seek", chosen_mode="seek", reason="no_comparable_regions",
                   cache_state="uncontrolled", trials=[], elapsed_seconds=0.0,
                   byte_limit=32 * 1024 ** 2, chosen_from_trials=False,
-                  trial_order="alternated_by_disjoint_region")
-    total_bytes = 0
-    paired = {"seek": 0.0, "sequential": 0.0}
+                  trial_order="alternated_by_disjoint_region",
+                  bounded_policy=dict(max_forward_gap_bytes=BOUNDED_FORWARD_GAP,
+                                      per_tar_discard_limit_bytes=BOUNDED_DISCARD_LIMIT,
+                                      budget_scope="shared_across_regions_per_tar", phase="headers_only"))
+    read_budget = {"limit": result["byte_limit"], "used": 0}
+    discard_budgets = {}
+    paired = {"seek": 0.0, "bounded": 0.0}
     pairs = 0
     any_failed = False
     header_sets = sample.report.get("region_header_offsets", [])
@@ -836,39 +901,31 @@ def benchmark_read_modes(sample: ProbeSample, deadline) -> dict:
         offsets = sorted(set(offset for offset in offsets if start <= offset <= end - 512))
         if len(offsets) < 2:
             continue
+        key = str(Path(path).resolve())
+        if key not in discard_budgets:
+            discard_budgets[key] = _DiscardBudget()
+        shared_discard = discard_budgets[key]
         region_results = {}
-        modes = ("seek", "sequential") if index % 2 == 0 else ("sequential", "seek")
+        modes = ("seek", "bounded") if index % 2 == 0 else ("bounded", "seek")
         for mode in modes:
             trial = dict(mode=mode, region=index, status="failed", elapsed_seconds=0.0,
-                         bytes=0, header_reads=0, cache_state="uncontrolled", error=None)
+                         bytes=0, header_reads=0, discard_bytes=0, seek_count=0,
+                         discard_budget_before=shared_discard.used if mode == "bounded" else 0,
+                         cache_state="uncontrolled", error=None)
+            measured = None
             trial_started = time.monotonic()
             try:
                 if time.monotonic() >= deadline:
                     raise _ProbeLimit("deadline")
                 with Path(path).open("rb") as source:
-                    source.seek(start)
+                    guarded = _CalibrationReadFile(source, deadline, read_budget)
+                    # Region relocation is not a header gap in either policy.
+                    guarded.seek(start)
+                    measured = _ReadModeFile(guarded, mode=mode,
+                                             discard_budget=shared_discard if mode == "bounded" else None)
                     for offset in offsets:
-                        if time.monotonic() >= deadline:
-                            raise _ProbeLimit("deadline")
-                        if mode == "seek":
-                            source.seek(offset)
-                        else:
-                            while source.tell() < offset:
-                                if time.monotonic() >= deadline:
-                                    raise _ProbeLimit("deadline")
-                                count = min(1024 * 1024, offset - source.tell())
-                                if total_bytes + count > result["byte_limit"]:
-                                    raise _ProbeLimit("read_byte_limit")
-                                data = source.read(count)
-                                trial["bytes"] += len(data)
-                                total_bytes += len(data)
-                                if len(data) != count:
-                                    raise OSError("short sequential calibration read")
-                        if total_bytes + 512 > result["byte_limit"]:
-                            raise _ProbeLimit("read_byte_limit")
-                        data = source.read(512)
-                        trial["bytes"] += len(data)
-                        total_bytes += len(data)
+                        measured.seek(offset)
+                        data = measured.read(512)
                         if len(data) != 512:
                             raise OSError("short calibration header read")
                         trial["header_reads"] += 1
@@ -876,24 +933,30 @@ def benchmark_read_modes(sample: ProbeSample, deadline) -> dict:
             except (OSError, ValueError, _ProbeLimit) as exc:
                 trial["error"] = f"{type(exc).__name__}: {exc}"
                 any_failed = True
+            finally:
+                if measured is not None:
+                    trial.update(bytes=measured.bytes_read, discard_bytes=measured.discard_bytes,
+                                 seek_count=measured.seek_count)
+                trial["discard_budget_after"] = shared_discard.used if mode == "bounded" else 0
             trial["elapsed_seconds"] = time.monotonic() - trial_started
             result["trials"].append(trial)
             region_results[mode] = trial
-        if all(region_results[mode]["status"] == "success" for mode in ("seek", "sequential")):
+        if all(region_results[mode]["status"] == "success" for mode in ("seek", "bounded")):
             pairs += 1
             for mode in paired:
                 paired[mode] += region_results[mode]["elapsed_seconds"]
     if pairs and not any_failed and paired["seek"] > 0:
-        improvement = 1 - paired["sequential"] / paired["seek"]
+        improvement = 1 - paired["bounded"] / paired["seek"]
         result["relative_improvement"] = improvement
         result["paired_regions"] = pairs
         result["chosen_from_trials"] = True
         if improvement >= 0.15:
-            result.update(selected_mode="sequential", chosen_mode="sequential", reason="measured_at_least_15_percent_faster")
+            result.update(selected_mode="bounded", chosen_mode="bounded", reason="measured_at_least_15_percent_faster")
         else:
             result["reason"] = "seek_default_below_15_percent_improvement"
     elif any_failed:
         result["reason"] = "failed_or_incomplete_trials_fallback_seek"
-    result["read_bytes"] = total_bytes
+    result["discard_bytes_per_tar"] = {key: budget.used for key, budget in discard_budgets.items()}
+    result["read_bytes"] = read_budget["used"]
     result["elapsed_seconds"] = time.monotonic() - started
     return result
