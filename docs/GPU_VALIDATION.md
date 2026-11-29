@@ -1,6 +1,6 @@
 # GPU実機での確認
 
-1.1.0の公開時点ではGPU実機での成功記録はない。Ubuntu 22.04／24.04のCPU試験と、GPU選択の模擬試験を区別する。本手順で実機の結果を得てから、GPU型番・ドライバー・配布物を特定して確認済みと記録する。
+1.1.1の公開時点ではGPU実機での成功記録はない。Ubuntu 22.04／24.04のCPU試験と、GPU選択の模擬試験を区別する。本手順で実機の結果を得てから、GPU型番・ドライバー・配布物を特定して確認済みと記録する。
 
 ## GitHubで実行する
 
@@ -10,7 +10,7 @@
 
 1. [このリポジトリのランナー設定](https://github.com/sptree-m/tilevideofortar/settings/actions/runners) を開き、**New self-hosted runner** でLinux x64を選ぶ。
 2. 画面の案内に従ってA6000搭載Ubuntu上にランナーを登録する。ラベル `gpu-nvenc` を付け、ランナーを起動する。登録トークンをこのチャットへ貼り付ける必要はない。
-3. [Actions](https://github.com/sptree-m/tilevideofortar/actions) の **GPU hardware validation** → **Run workflow** を開く。`runner_label` に実際のラベル、`release_tag` に `v1.1.0` を指定する。
+3. [Actions](https://github.com/sptree-m/tilevideofortar/actions) の **GPU hardware validation** → **Run workflow** を開く。`runner_label` に実際のラベル、`release_tag` に `v1.1.1` を指定する。
 4. 完了後、実行のSummaryと検証artifactを確認する。CPU fallbackをGPU成功として扱わない。
 
 ランナー名だけを付けてもGPU機が作られるわけではない。登録済みのランナーがそのラベルで待機している必要がある。こちらにラベル名を伝えれば、GitHub接続からテストを起動し、結果を確認できる。

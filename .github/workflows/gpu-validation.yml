@@ -10,7 +10,7 @@ on:
       release_tag:
         description: 'Published release to download and validate'
         required: true
-        default: 'v1.1.0'
+        default: 'v1.1.1'
         type: string
 
 permissions:

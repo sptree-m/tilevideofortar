@@ -2,7 +2,7 @@
 
 対象はUbuntu 22.04 / 24.04のIntel・AMD x86_64。複数のNVENC API世代を同梱する配布版を1.1.0とする。CPU専用にも対応し、A6000などでのGPU圧縮は対象機の実試験に成功した場合に使う。JPEG/Pillowによる画像読込・縮小は従来のままとする。
 
-1.1.1では大きなUSB HDD上のtarに対する自動ヘッダー探索を修正し、全量sequentialを自動で選ばず、seekと読み捨て上限付きboundedを比較する。
+1.1.1では大きなUSB HDD上のtarに対する自動ヘッダー探索を修正し、全量sequentialを自動で選ばず、seekと読み捨て上限付きboundedを比較する。`--image-dir 'cam undis' --image-dir-mode suffix` でtarごとに異なる先頭フォルダへ対応し、画像入り候補が一つの場合だけ採用する。配布smokeは異なる先頭パス・空白名・空DIRを含む実動画を両Ubuntuで検証する。
 
 ## 配布物と外部依存
 
@@ -69,5 +69,14 @@ GitHub Actionsの `Linux x86_64 release package` は手動実行でビルドし�
 `release_tag` を空にすると生成物をActionsのartifactに保存するだけで、Releaseは公開しない。既存のタグ（例: `v1.1.0`）を指定した場合、そのタグのソースから再ビルドする。事前に同じタグの添付ファイルが空のdraft Releaseと、ワークフロー側の `docs/releases/<tag>.md` を用意する。両OSの実変換試験が成功した後、公開専用jobだけに `contents: write` を付与して配布物と試験結果を添付する。アップロードしたファイルを再ダウンロードして元のSHA256・試験記録を照合し、生成物のcommit・ハッシュ・Actions実行URLを説明へ追記してから公開する。公開済みReleaseの変更と既存添付ファイルの上書きは拒否し、処理の途中でもReleaseのdraft状態・ID・タグのcommitを再確認する。途中で失敗し添付ファイルが残った場合は、その内容を確認してから再実行する。
 
 ローカルビルドとActionsビルドでは、同じアプリのソースタグでも配布物のSHA256が異なる場合がある。公開Releaseのチェックサムと実行記録をその配布物の正本として扱う。
+
+### v1.1.1の公開結果（2026-11-29）
+
+[GitHub Release](https://github.com/sptree-m/tilevideofortar/releases/tag/v1.1.1) にLinux x86_64パッケージ、SHA256、両Ubuntuの通常smoke／互換FFmpeg検査JSONの計6ファイルを公開した。[Actions run 46239019815](https://github.com/sptree-m/tilevideofortar/actions/runs/46239019815) のbuild・Ubuntu 22.04／24.04 smoke・publishがすべて成功し、添付後の再ダウンロード照合も完了した。
+
+- 配布物のソース: `fbea52d71f2b479f7cbd358a780e0c5f7ee01335`（クリーンなタグ `v1.1.1`）
+- 公開アーカイブ: `tilevideofortar-1.1.1-linux-x86_64.tar.gz`、131,441,165 bytes
+- 公開SHA256: `f7dfcd7a0a5b818aeea1187dd4a0e79197c74b325204c87ed5d3742563a461ee`
+- 全289テスト、異なる先頭フォルダ・空白名・空DIRを含む凍結版の実動画試験に成功。CPUでの検証で、GPU／USB HDD実機の性能は未確認。
 
 公開工程だけをやり直す場合は、`artifact_run_id` に以前のActions run IDを指定できる。指定runのビルドと両OSのsmoke成功、保存された試験記録、現在のタグと配布物のcommit一致を改めて確認し、同じartifactを再利用する。新しいビルドは行わない。下書きReleaseはタグ名の取得APIに現れないため、認証済みのRelease一覧から探して数値IDで検査する。
